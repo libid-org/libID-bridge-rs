@@ -320,7 +320,7 @@ impl Suite {
 
     /// Calls `uri` with no `Origin`: refused without a call to Telegram, but
     /// where fetch metadata says `same-origin`, which gets Telegram's answer.
-    async fn originless(&self, method: &str, uri: &str) {
+    async fn originless(&self, method: &str, uri: &str, body: &str) {
         let refused: [&[&str]; 6] = [
             &[],
             &["none"],
@@ -332,13 +332,13 @@ impl Suite {
         for sites in refused {
             let mut headers = vec![("content-type", JSON)];
             headers.extend(sites.iter().map(|site| ("sec-fetch-site", *site)));
-            let answer = self.request(method, uri, &headers, valid()).await;
+            let answer = self.request(method, uri, &headers, body.to_owned()).await;
             assert_eq!(answer.status, StatusCode::FORBIDDEN, "{sites:?}");
         }
         assert!(self.fake().seen().is_empty());
 
         let headers = [("content-type", JSON), ("sec-fetch-site", "same-origin")];
-        let answer = self.request(method, uri, &headers, valid()).await;
+        let answer = self.request(method, uri, &headers, body.to_owned()).await;
         assert_eq!(answer.status, StatusCode::OK);
         assert!(!answer.headers.contains_key("access-control-allow-origin"));
         assert_eq!(self.fake().seen().len(), 1);
@@ -517,14 +517,14 @@ async fn an_unadmitted_origin_is_refused_without_cors_or_a_call() {
 #[tokio::test]
 async fn a_swap_without_an_origin_is_admitted_from_the_same_origin_alone() {
     let suite = Suite::new(answering(200, r#"{"id_token":"t"}"#));
-    suite.originless("POST", TOKEN).await;
+    suite.originless("POST", TOKEN, &valid()).await;
 }
 
 /// The key list admits what the swap does.
 #[tokio::test]
 async fn the_key_list_without_an_origin_is_admitted_from_the_same_origin_alone() {
     let suite = Suite::new(answering(200, r#"{"keys":[{}]}"#));
-    suite.originless("GET", JWKS).await;
+    suite.originless("GET", JWKS, "").await;
 }
 
 #[tokio::test]

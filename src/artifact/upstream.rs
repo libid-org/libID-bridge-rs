@@ -137,8 +137,12 @@ impl FetchError {
 
 /// What a conditional GET produced.
 enum Fetched {
-    /// `304`: the document in hand is still the current one.
-    Unchanged,
+    /// `304`: the body in hand is still the current one.
+    Unchanged {
+        /// The script hashes of the policy the `304` carried. `None` when it
+        /// carried none, and the policy in hand stands.
+        hashes: Option<Vec<String>>,
+    },
     /// `200`: a body, the script hashes its own policy named, and the
     /// validator to revalidate it with next time.
     Fresh {
@@ -201,15 +205,22 @@ impl Upstream {
     }
 
     /// Retrieve the artifact and compose what would be served from it.
-    /// `Ok(None)` is a `304`: the document in hand is current. Every tick of
-    /// the refresh loop takes this path, the first included.
+    /// `Ok(None)`: what is `served` is current. Every tick of the refresh loop
+    /// takes this path, the first included.
     pub async fn retrieve(
         &self,
         allowed_origins: &[Admitted],
-        etag: Option<&str>,
+        served: Option<&Published>,
     ) -> Result<Option<Published>, FetchError> {
-        match self.fetch(etag).await? {
-            Fetched::Unchanged => Ok(None),
+        let etag = served.and_then(|p| p.etag.as_deref());
+        let retrieved = match self.fetch(etag).await? {
+            Fetched::Unchanged { hashes } => match (served, hashes) {
+                (Some(served), Some(hashes)) => Published {
+                    document: served.document.under(&hashes)?,
+                    etag: served.etag.clone(),
+                },
+                _ => return Ok(None),
+            },
             Fetched::Fresh { html, hashes, etag } => {
                 let document = CallbackDocument::compose(
                     &html,
@@ -219,9 +230,12 @@ impl Upstream {
                         allowed_origins,
                     },
                 )?;
-                Ok(Some(Published { document, etag }))
+                Published { document, etag }
             }
-        }
+        };
+        // A Distribution that sends no validator answers every refresh with the
+        // whole document, and a `304` may repeat the policy in hand.
+        Ok((served != Some(&retrieved)).then_some(retrieved))
     }
 
     /// One conditional GET, under one budget.
@@ -241,7 +255,16 @@ impl Upstream {
         let status = response.status();
         match status {
             // A `304` is refused unless the request carried a validator.
-            StatusCode::NOT_MODIFIED if etag.is_some() => return Ok(Fetched::Unchanged),
+            StatusCode::NOT_MODIFIED if etag.is_some() => {
+                let hashes = response
+                    .headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .map(|policy| {
+                        policy::script_hashes(policy.to_str().unwrap_or_default())
+                    })
+                    .transpose()?;
+                return Ok(Fetched::Unchanged { hashes });
+            }
             StatusCode::NOT_MODIFIED => return Err(FetchError::UnaskedNotModified),
             StatusCode::OK => {}
             // A redirect is refused, not followed.
@@ -429,27 +452,15 @@ impl Refresher {
     /// One retrieval, before anything is counted: `true` replaced what is
     /// served.
     async fn published(&self) -> Result<bool, FetchError> {
-        // The borrow guard must not survive into the await below.
-        let etag = self.callback.borrow().as_ref().and_then(|p| p.etag.clone());
+        // Cloned: the borrow guard must not survive into the await below.
+        let served = self.callback.borrow().clone();
         let Some(published) = self
             .upstream
-            .retrieve(&self.allowed_origins, etag.as_deref())
+            .retrieve(&self.allowed_origins, served.as_deref())
             .await?
         else {
             return Ok(false);
         };
-        // A Distribution that sends no validator answers every refresh with the
-        // whole document. The same document under the same validator is what is
-        // already served, so nothing is published and nothing is logged.
-        let served = {
-            let current = self.callback.borrow();
-            current.as_ref().is_some_and(|c| {
-                c.etag == published.etag && c.document.body == published.document.body
-            })
-        };
-        if served {
-            return Ok(false);
-        }
         // The document and its policy replace the old pair together.
         self.callback.send_replace(Some(Arc::new(published)));
         Ok(true)

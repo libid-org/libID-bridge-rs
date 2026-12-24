@@ -32,6 +32,7 @@ pub struct DeploymentInputs<'a> {
 
 /// The finished document: the exact bytes, and the policy they are served
 /// under.
+#[derive(PartialEq, Eq)]
 pub struct CallbackDocument {
     /// The document, composed once.
     pub body: Bytes,
@@ -66,12 +67,17 @@ impl CallbackDocument {
         let record = serde_json::json!([inputs.allowed_origins, inputs.ccdp_origin]);
         let body = html.replace(policy::MARKER, &json(&record));
 
-        let csp = policy(hashes);
-        let csp = HeaderValue::from_str(&csp)
-            .map_err(|e| ArtifactError::Policy(format!("{csp:?}: {e}")))?;
         Ok(CallbackDocument {
             body: Bytes::from(body),
-            csp,
+            csp: policy_header(hashes)?,
+        })
+    }
+
+    /// The same body under the policy that names `hashes`.
+    pub fn under(&self, hashes: &[String]) -> Result<CallbackDocument, ArtifactError> {
+        Ok(CallbackDocument {
+            body: self.body.clone(),
+            csp: policy_header(hashes)?,
         })
     }
 }
@@ -83,11 +89,21 @@ impl CallbackDocument {
 /// nothing, so the next revalidation cannot send `If-None-Match` for a document
 /// that was never served -- which would turn one bad artifact into a permanent
 /// `304` for a document nobody has.
+///
+/// Two are equal when nothing a visitor or the next revalidation gets differs.
+#[derive(PartialEq, Eq)]
 pub struct Published {
     /// The document, and the policy it is served under.
     pub document: CallbackDocument,
     /// The `ETag` the document arrived with, sent back as `If-None-Match`.
     pub etag: Option<String>,
+}
+
+/// The response policy of `hashes`, as the header value it is served in.
+fn policy_header(hashes: &[String]) -> Result<HeaderValue, ArtifactError> {
+    let csp = policy(hashes);
+    HeaderValue::from_str(&csp)
+        .map_err(|e| ArtifactError::Policy(format!("{csp:?}: {e}")))
 }
 
 /// The response policy: the same directives for every deployment, with the

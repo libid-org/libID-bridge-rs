@@ -75,7 +75,11 @@ async fn ready_answers_ok_once_a_document_is_held() {
     let bridge = crate::common::bridge(&["--ccdp-origin", distribution.origin()]);
     let ready = || async {
         app(bridge.state.clone())
-            .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get(routes::READY_PATH)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap()
             .status()

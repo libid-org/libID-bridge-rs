@@ -28,6 +28,7 @@ pub mod metrics;
 pub mod origin;
 mod outbound;
 pub mod routes;
+pub mod signals;
 pub mod state;
 pub mod telegram;
 

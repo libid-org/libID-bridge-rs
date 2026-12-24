@@ -67,6 +67,35 @@ async fn health_answers_ok_and_carries_nosniff_like_every_other_route() {
     assert_eq!(&bytes[..], b"OK");
 }
 
+/// `/ready` follows the callback document: `503` until one is held, `200` from
+/// then on, through a retrieval that fails later.
+#[tokio::test]
+async fn ready_answers_ok_once_a_document_is_held() {
+    let distribution = crate::common::Distribution::healthy().await;
+    let bridge = crate::common::bridge(&["--ccdp-origin", distribution.origin()]);
+    let ready = || async {
+        app(bridge.state.clone())
+            .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    };
+
+    assert_eq!(ready().await, StatusCode::SERVICE_UNAVAILABLE);
+
+    crate::common::retrieve_once(&bridge).await.unwrap();
+    assert_eq!(ready().await, StatusCode::OK);
+
+    distribution.now_serves(crate::common::Reply {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        ..crate::common::Reply::artifact()
+    });
+    crate::common::retrieve_once(&bridge)
+        .await
+        .expect_err("a 500 produces no document");
+    assert_eq!(ready().await, StatusCode::OK);
+}
+
 // ─── the public ceremony configuration ───────────────────────────────────────
 
 async fn get_config(origin: Option<&str>, query: &str) -> axum::response::Response {

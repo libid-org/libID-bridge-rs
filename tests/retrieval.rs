@@ -178,6 +178,90 @@ mod upstream {
         assert!(Arc::ptr_eq(&before, &published(&bridge)));
     }
 
+    /// The artifact as before, under a policy naming other hashes.
+    fn under_another_policy(etag: Option<&'static str>) -> Reply {
+        Reply {
+            etag,
+            policy: Some(format!("script-src {OTHER_HASH}")),
+            ..Reply::artifact()
+        }
+    }
+
+    /// A hash source the fixture artifact does not arrive with.
+    const OTHER_HASH: &str = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
+
+    /// What is served has the body it had, under a policy naming the new hash.
+    fn assert_only_the_policy_changed(before: &Published, after: &Published) {
+        assert_eq!(after.document.body, before.document.body);
+        let policy = after.document.csp.to_str().unwrap();
+        assert!(
+            policy.contains(&format!("script-src {OTHER_HASH};")),
+            "{policy}"
+        );
+    }
+
+    /// A `304` that carries another policy replaces the policy of the
+    /// document in hand.
+    #[tokio::test]
+    async fn a_304_with_another_policy_replaces_the_policy() {
+        let (distribution, bridge, before) = deployed().await;
+        distribution.now_serves(under_another_policy(Reply::artifact().etag));
+
+        assert!(bridge.refresher.revalidate().await.unwrap());
+
+        let after = published(&bridge);
+        assert_only_the_policy_changed(&before, &after);
+        assert_eq!(after.etag, before.etag);
+    }
+
+    /// The same document in a `200` under another policy is a replacement.
+    #[tokio::test]
+    async fn the_same_document_under_another_policy_is_republished() {
+        let distribution = Distribution::serving(Reply {
+            etag: None,
+            ..Reply::artifact()
+        })
+        .await;
+        let bridge = bridge(&distribution).await;
+        let before = published(&bridge);
+        distribution.now_serves(under_another_policy(None));
+
+        assert!(bridge.refresher.revalidate().await.unwrap());
+
+        assert_only_the_policy_changed(&before, &published(&bridge));
+    }
+
+    /// A `304` need not repeat the policy; without one nothing is replaced.
+    #[tokio::test]
+    async fn a_304_without_a_policy_leaves_the_published_document_alone() {
+        let (distribution, bridge, before) = deployed().await;
+        distribution.now_serves(Reply {
+            policy: None,
+            ..Reply::artifact()
+        });
+
+        assert!(!bridge.refresher.revalidate().await.unwrap());
+        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+    }
+
+    /// The policy of a `304` is held to the rule of a `200`: hashes alone.
+    #[tokio::test]
+    async fn a_304_whose_policy_is_not_hash_only_is_refused() {
+        let (distribution, bridge, before) = deployed().await;
+        distribution.now_serves(Reply {
+            policy: Some("script-src 'unsafe-inline'".to_owned()),
+            ..Reply::artifact()
+        });
+
+        let refusal = bridge
+            .refresher
+            .revalidate()
+            .await
+            .expect_err("a policy that is not hash-only");
+        assert!(matches!(refusal, FetchError::Artifact(_)), "{refusal}");
+        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+    }
+
     /// A failed refresh retains the last valid result and its validator.
     #[tokio::test]
     async fn an_artifact_that_will_not_scan_retains_the_last_valid_one() {

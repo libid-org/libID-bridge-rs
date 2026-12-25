@@ -215,7 +215,15 @@ async fn answer(
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok());
     if reply.status == StatusCode::OK && reply.etag.is_some() && asked == reply.etag {
-        return StatusCode::NOT_MODIFIED.into_response();
+        // With the policy of now: a `304` updates the headers it carries.
+        let mut unchanged = StatusCode::NOT_MODIFIED.into_response();
+        if let Some(policy) = &reply.policy {
+            unchanged.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                policy.parse().expect("a header value"),
+            );
+        }
+        return unchanged;
     }
     let mut response = axum::response::Response::builder()
         .status(reply.status)

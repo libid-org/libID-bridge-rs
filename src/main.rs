@@ -3,6 +3,7 @@
 use libid_bridge_rs::{
     config::Cli,
     serve,
+    signals::StopSignals,
     Bridge,
 };
 
@@ -20,13 +21,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // delays the callback document and stops nothing.
     let bridge = Bridge::start(&cli.settings()?)?;
 
+    // Caught before the address is announced, so none is missed after it.
+    let signals = StopSignals::new()?;
     let listener =
         tokio::net::TcpListener::bind(format!("{}:{}", cli.host, cli.port)).await?;
     tracing::info!("libid-bridge-rs listening on {}", listener.local_addr()?);
 
     serve(bridge, listener, async {
-        let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("shutting down");
+        let signal = signals.received().await;
+        tracing::info!(signal, "shutting down");
     })
     .await?;
     Ok(())

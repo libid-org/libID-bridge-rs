@@ -68,6 +68,7 @@ out; origin checks and a closed input surface cannot constrain its owner.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness probe. Returns `OK`, whether or not a callback document is available. Not one of the contract's routes — see below. |
+| `GET` | `/ready` | Readiness probe. `200` once a callback document is held, `503` before. Not one of the contract's routes. |
 | `GET` | `/metrics` | What this deployment counts, in the Prometheus text exposition format. Not one of the contract's routes. |
 | `GET`, `OPTIONS` | `/api/v1/ceremony/config` | The public ceremony configuration: `{ ccdpOrigin, platforms }`. Readable from an admitted origin, or by a same-origin `GET` without `Origin` on `Sec-Fetch-Site: same-origin`. `403` for any other origin, `400` for a query or a request body. `OPTIONS` answers the preflight a caller sending its own header needs, by the same admission rule: `GET`, the headers asked for, no credentials. |
 | `GET` | `/auth/callback` | The registered OAuth callback document: the CCDP Distribution's artifact with this deployment's data inserted, identical for every request. |
@@ -164,15 +165,16 @@ from its access logs** — that half of the contract is the operator's.
 
 The artifact is **retrieved from the Distribution**: `{CCDP_ORIGIN}/ccdp/callback.html`,
 first as soon as the process runs and then every five minutes, conditionally on
-the `ETag` it came with. A retrieval that returns `304`, fails to reach the
-Distribution, or returns something this bridge will not serve leaves the document
-already being served as it is; only a valid replacement replaces it, and the
-document and the policy naming its hashes are published as one value. Redirects
+the `ETag` it came with. A `304` that carries a `Content-Security-Policy`
+replaces the policy of the document being served. A retrieval that fails to reach
+the Distribution, or returns something this bridge will not serve, leaves the
+document already being served as it is; only a valid replacement replaces it, and
+the document and the policy naming its hashes are published as one value. Redirects
 are refused, and the request carries no cookie, credential, query, or anything
 derived from a callback request.
 
 **The Distribution's availability is not this deployment's.** The process starts
-without it, binds, and serves the configuration, the liveness probe and the
+without it, binds, and serves the configuration, both probes and the
 metrics. Until a retrieval produces a document the callback path answers `503`
 with an inert page naming the last failure, and a failed retry backs off from
 one second to five minutes, doubling. Once a document is published it keeps being

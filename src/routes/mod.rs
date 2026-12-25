@@ -242,6 +242,19 @@ async fn health() -> impl axum::response::IntoResponse {
     "OK"
 }
 
+/// Readiness probe: `200` while a callback document is held, `503` before the
+/// first. Not one of the contract's routes. A document once held is never
+/// given up, so a Distribution that fails later leaves this at `200`.
+async fn ready(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+) -> Response {
+    if state.callback.borrow().is_some() {
+        "OK".into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "no callback document yet").into_response()
+    }
+}
+
 /// What this deployment counts, in the Prometheus text exposition format.
 /// Scraped from the pod; not part of the ceremony contract.
 async fn metrics(
@@ -277,6 +290,8 @@ fn refusing_other_methods<S: Clone + Send + Sync + 'static>(
 
 /// The liveness probe.
 pub const HEALTH_PATH: &str = "/health";
+/// The readiness probe.
+pub const READY_PATH: &str = "/ready";
 /// What this deployment counts.
 pub const METRICS_PATH: &str = "/metrics";
 /// The registered OAuth callback: the callback document.
@@ -296,6 +311,7 @@ pub fn build_router(
 ) -> Router {
     let router = Router::new()
         .route(HEALTH_PATH, get(health))
+        .route(READY_PATH, get(ready))
         .route(METRICS_PATH, get(metrics))
         .route(
             CONFIG_PATH,

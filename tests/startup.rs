@@ -1,5 +1,5 @@
 //! The binary: it starts on a configuration file, answers, and stops on
-//! SIGINT; a configuration it cannot serve stops it before it binds.
+//! SIGINT or SIGTERM; a configuration it cannot serve stops it before it binds.
 
 // Each suite uses its part of the module.
 #[allow(dead_code)]
@@ -125,14 +125,19 @@ impl Started {
         (status, body.to_owned())
     }
 
-    /// SIGINT the binary: its exit status and what it said after the signal.
+    /// SIGINT the binary, as [`Started::stopped_by`].
+    fn interrupted(self) -> (ExitStatus, String) {
+        self.stopped_by("INT")
+    }
+
+    /// Send the binary `signal`: its exit status and what it said after it.
     /// `Drop` finds a process already reaped and says nothing.
-    fn interrupted(mut self) -> (ExitStatus, String) {
-        let interrupted = Command::new("kill")
-            .args(["-INT", &self.child.id().to_string()])
+    fn stopped_by(mut self, signal: &str) -> (ExitStatus, String) {
+        let sent = Command::new("kill")
+            .args([&format!("-{signal}"), &self.child.id().to_string()])
             .status()
             .unwrap();
-        assert!(interrupted.success());
+        assert!(sent.success());
         let exit = self.child.wait().unwrap();
         let mut rest = String::new();
         self.stdout.read_to_string(&mut rest).unwrap();
@@ -156,6 +161,17 @@ fn the_binary_serves_until_interrupted() {
     assert_eq!(body, "OK");
 
     let (exit, rest) = bridge.interrupted();
+    assert!(exit.success(), "{exit}");
+    assert!(rest.contains("shutting down"), "{rest}");
+}
+
+/// SIGTERM, the stop signal of a container, ends the binary as SIGINT does.
+#[test]
+fn the_binary_exits_cleanly_on_sigterm() {
+    let config = config_file(
+        "[[platforms]]\nid = \"x\"\nclient_id = \"WHRlc3RjbGllbnQ6MTpjaQ\"\n",
+    );
+    let (exit, rest) = Started::on(config.path()).stopped_by("TERM");
     assert!(exit.success(), "{exit}");
     assert!(rest.contains("shutting down"), "{rest}");
 }

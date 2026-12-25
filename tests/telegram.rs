@@ -318,6 +318,32 @@ impl Suite {
         self.request("GET", JWKS, &[("origin", APP)], "").await
     }
 
+    /// Calls `uri` with no `Origin`: refused without a call to Telegram, but
+    /// where fetch metadata says `same-origin`, which gets Telegram's answer.
+    async fn originless(&self, method: &str, uri: &str, body: &str) {
+        let refused: [&[&str]; 6] = [
+            &[],
+            &["none"],
+            &["same-site"],
+            &["cross-site"],
+            &["SAME-ORIGIN"],
+            &["same-origin", "same-origin"],
+        ];
+        for sites in refused {
+            let mut headers = vec![("content-type", JSON)];
+            headers.extend(sites.iter().map(|site| ("sec-fetch-site", *site)));
+            let answer = self.request(method, uri, &headers, body.to_owned()).await;
+            assert_eq!(answer.status, StatusCode::FORBIDDEN, "{sites:?}");
+        }
+        assert!(self.fake().seen().is_empty());
+
+        let headers = [("content-type", JSON), ("sec-fetch-site", "same-origin")];
+        let answer = self.request(method, uri, &headers, body.to_owned()).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(!answer.headers.contains_key("access-control-allow-origin"));
+        assert_eq!(self.fake().seen().len(), 1);
+    }
+
     /// A valid call to `route`.
     async fn call(&self, route: Route) -> Answer {
         match route {
@@ -484,6 +510,21 @@ async fn an_unadmitted_origin_is_refused_without_cors_or_a_call() {
         assert!(!answer.headers.contains_key("access-control-allow-origin"));
     }
     assert!(suite.fake().seen().is_empty());
+}
+
+/// With no `Origin`, exactly one `Sec-Fetch-Site: same-origin` admits a swap,
+/// answered without CORS.
+#[tokio::test]
+async fn a_swap_without_an_origin_is_admitted_from_the_same_origin_alone() {
+    let suite = Suite::new(answering(200, r#"{"id_token":"t"}"#));
+    suite.originless("POST", TOKEN, &valid()).await;
+}
+
+/// The key list admits what the swap does.
+#[tokio::test]
+async fn the_key_list_without_an_origin_is_admitted_from_the_same_origin_alone() {
+    let suite = Suite::new(answering(200, r#"{"keys":[{}]}"#));
+    suite.originless("GET", JWKS, "").await;
 }
 
 #[tokio::test]

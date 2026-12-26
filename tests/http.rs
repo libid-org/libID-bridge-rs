@@ -127,6 +127,18 @@ async fn body_of(resp: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// Every byte of a refusal's body: one key, no space.
+#[tokio::test]
+async fn a_refusal_says_why_in_these_bytes() {
+    let resp = get_config(None, "").await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        &bytes[..],
+        br#"{"message":"this route is callable only from an admitted origin"}"#
+    );
+}
+
 /// An admitted application is answered with its own origin, never `*` and
 /// never the list.
 #[tokio::test]

@@ -128,6 +128,19 @@ mod deployment {
         );
     }
 
+    /// Every byte of the record: no space, each object's keys sorted.
+    #[test]
+    fn the_record_is_served_in_these_bytes() {
+        let platforms = checked(
+            r#"[{"id":"x","client_id":"x\"c"},{"id":"github","client_id":"gh","client_credential":"c0ffee"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            serialized(&platforms),
+            r#"{"ccdpOrigin":"https://lib.id","platforms":{"github":{"clientCredential":"c0ffee","clientId":"gh"},"x":{"clientId":"x\"c"}}}"#
+        );
+    }
+
     /// Each of these is refused at startup.
     #[test]
     fn a_set_this_service_cannot_serve_stops_the_process() {

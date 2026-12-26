@@ -139,7 +139,10 @@ mod artifact {
         for forbidden in ['<', '>', '&'] {
             assert!(!rendered.contains(forbidden), "{rendered}");
         }
-        assert!(rendered.contains("\\u003c"));
+        assert_eq!(
+            rendered,
+            r#"["\u003c/script\u003e\u003cscript\u003e","\u2028\u00e9"]"#
+        );
     }
 }
 

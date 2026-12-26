@@ -421,6 +421,13 @@ impl Client {
     }
 }
 
+/// The body of a refusal, which says why and nothing else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Refusal {
+    pub(crate) message: String,
+}
+
 /// The state of a deployment started from [`config`], with the artifact its
 /// Distribution answered with already published.
 pub(crate) async fn state(args: &[&str]) -> Arc<AppState> {

@@ -3,7 +3,12 @@
 #[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
-use common::ScratchFile;
+use common::{
+    Client,
+    Record,
+    Refusal,
+    ScratchFile,
+};
 
 use std::{
     future::{
@@ -49,10 +54,7 @@ use libid_bridge_rs::{
     },
     Bridge,
 };
-use serde::{
-    Deserialize,
-    Serialize,
-};
+use serde::Serialize;
 use tokio::{
     net::TcpListener,
     sync::oneshot,
@@ -199,30 +201,6 @@ struct UpstreamError<'a> {
 
 fn valid() -> String {
     swap_body("c", VERIFIER, "x")
-}
-
-/// A refusal's body.
-#[derive(Deserialize)]
-struct Refusal {
-    message: String,
-}
-
-/// The public configuration, as far as Telegram's entry.
-#[derive(Deserialize)]
-struct Record {
-    platforms: Platforms,
-}
-
-#[derive(Deserialize)]
-struct Platforms {
-    telegram: Entry,
-}
-
-/// Telegram's public entry: its client id and nothing else.
-#[derive(Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Entry {
-    client_id: String,
 }
 
 /// One of Telegram's routes.
@@ -922,8 +900,7 @@ async fn config_publishes_only_telegrams_client_id() {
         .request("GET", "/api/v1/ceremony/config", &[("origin", APP)], "")
         .await;
     let record: Record = serde_json::from_slice(&answer.body).unwrap();
-    let client_id = "8123456789".to_owned();
-    assert_eq!(record.platforms.telegram, Entry { client_id });
+    assert_eq!(record.platforms["telegram"], Client::of("8123456789", None));
 }
 
 #[tokio::test]

@@ -23,6 +23,7 @@ use common::{
     Client,
     Distribution,
     Record,
+    Refusal,
     Reply,
     Retrieves as _,
     CLIENT_CREDENTIAL,
@@ -33,7 +34,6 @@ use libid_bridge_rs::{
     routes,
     state::AppState,
 };
-use serde::Deserialize;
 use tokio::net::{
     TcpListener,
     TcpStream,
@@ -135,13 +135,6 @@ async fn config_with(
         .oneshot(req.body(Body::empty()).unwrap())
         .await
         .unwrap()
-}
-
-/// The body of a refusal, which says why and nothing else.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Refusal {
-    message: String,
 }
 
 async fn record_of(resp: Response) -> Record {

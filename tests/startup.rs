@@ -1,8 +1,7 @@
 //! The binary: it starts on a configuration file, answers, and stops on
 //! SIGINT or SIGTERM; a configuration it cannot serve stops it before it binds.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 use std::{
@@ -22,7 +21,9 @@ use std::{
 };
 
 use common::{
+    Client,
     Distribution,
+    Record,
     ScratchFile,
 };
 
@@ -151,8 +152,8 @@ fn the_binary_serves_until_interrupted() {
     let config = config_file(&format!(
         "[[platforms]]\nid = \"github\"\nclient_id = \"{}\"\n\
          client_credential = \"{}\"\n",
-        crate::common::CLIENT_ID,
-        crate::common::CLIENT_CREDENTIAL
+        common::CLIENT_ID,
+        common::CLIENT_CREDENTIAL
     ));
     let bridge = Started::on(config.path());
 
@@ -192,12 +193,12 @@ fn an_x_only_deployment_starts_and_serves_no_token_route() {
         "",
     );
     assert_eq!(status, 200, "{body}");
-    let record: serde_json::Value = serde_json::from_str(&body).expect("a JSON record");
+    let record: Record = serde_json::from_str(&body).expect("the record");
+    let entries: Vec<_> = record.platforms.into_iter().collect();
     assert_eq!(
-        record["platforms"]["x"],
-        serde_json::json!({ "clientId": "WHRlc3RjbGllbnQ6MTpjaQ" })
+        entries,
+        [("x".to_owned(), Client::of("WHRlc3RjbGllbnQ6MTpjaQ", None))]
     );
-    assert!(record["platforms"].get("github").is_none());
 
     let (status, body) = bridge.request(
         "POST",

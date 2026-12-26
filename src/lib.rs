@@ -32,10 +32,28 @@ pub mod signals;
 pub mod state;
 pub mod telegram;
 
-use std::sync::Arc;
+use std::{
+    future::Future,
+    io,
+    sync::Arc,
+};
 
+use tokio::{
+    net::TcpListener,
+    sync::watch,
+};
+
+use artifact::upstream::{
+    Refresher,
+    Schedule,
+    Upstream,
+};
+use config::Settings;
+use deployment::Deployment;
 use error::Result;
+use metrics::Metrics;
 use state::AppState;
+use telegram::Telegram;
 
 /// A deployment that has started: the state its routes read, Telegram where
 /// it is enabled, and the refresher that keeps the callback document current.
@@ -43,9 +61,9 @@ pub struct Bridge {
     /// What the routes read.
     pub state: Arc<AppState>,
     /// Telegram's code swap and key list, exactly where Telegram is enabled.
-    pub telegram: Option<Arc<telegram::Telegram>>,
+    pub telegram: Option<Arc<Telegram>>,
     /// What keeps the callback document current.
-    pub refresher: artifact::upstream::Refresher,
+    pub refresher: Refresher,
 }
 
 impl Bridge {
@@ -56,8 +74,8 @@ impl Bridge {
     /// No network request is made. The callback artifact is retrieved by the
     /// refresher, so a Distribution that is unreachable delays the callback
     /// document and stops nothing.
-    pub fn start(settings: &config::Settings) -> Result<Bridge> {
-        Bridge::started(deployment::Deployment::checked(settings)?)
+    pub fn start(settings: &Settings) -> Result<Bridge> {
+        Bridge::started(Deployment::checked(settings)?)
     }
 
     /// Test-only: as [`Bridge::start`], Telegram's client calling `origin`'s
@@ -65,20 +83,20 @@ impl Bridge {
     #[cfg(feature = "test-helpers")]
     #[doc(hidden)]
     pub fn start_for_tests_with_telegram_at(
-        settings: &config::Settings,
+        settings: &Settings,
         origin: &str,
     ) -> Result<Bridge> {
-        let mut deployment = deployment::Deployment::checked(settings)?;
+        let mut deployment = Deployment::checked(settings)?;
         deployment.telegram = deployment.telegram.map(|client| client.at(origin));
         Bridge::started(deployment)
     }
 
     /// What the routes read for `deployment`, and its refresher.
-    fn started(deployment: deployment::Deployment) -> Result<Bridge> {
-        let upstream = artifact::upstream::Upstream::new(&deployment.ccdp_origin)?;
-        let (sender, callback) = tokio::sync::watch::channel(None);
-        let (failed, failure) = tokio::sync::watch::channel(None);
-        let metrics = Arc::new(metrics::Metrics::new());
+    fn started(deployment: Deployment) -> Result<Bridge> {
+        let upstream = Upstream::new(&deployment.ccdp_origin)?;
+        let (sender, callback) = watch::channel(None);
+        let (failed, failure) = watch::channel(None);
+        let metrics = Arc::new(Metrics::new());
         let state = Arc::new(AppState {
             callback,
             allowed_origins: deployment.allowed_origins.clone(),
@@ -88,8 +106,8 @@ impl Bridge {
         });
         let telegram = deployment
             .telegram
-            .map(|client| Arc::new(telegram::Telegram::new(client)));
-        let refresher = artifact::upstream::Refresher::new(
+            .map(|client| Arc::new(Telegram::new(client)));
+        let refresher = Refresher::new(
             upstream,
             deployment.allowed_origins,
             sender,
@@ -102,22 +120,21 @@ impl Bridge {
             refresher,
         })
     }
-}
 
-/// Serve `bridge` on `listener` until `shutdown` resolves; in-flight requests
-/// finish first. The callback artifact is revalidated for as long as this
-/// runs.
-pub async fn serve(
-    bridge: Bridge,
-    listener: tokio::net::TcpListener,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    let app = routes::build_router(bridge.state, bridge.telegram);
-    let refreshing =
-        tokio::spawn(bridge.refresher.run(artifact::upstream::Schedule::DEPLOYED));
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await;
-    refreshing.abort();
-    served
+    /// Serve this deployment on `listener` until `shutdown` resolves;
+    /// in-flight requests finish first. The callback artifact is revalidated
+    /// for as long as this runs.
+    pub async fn serve(
+        self,
+        listener: TcpListener,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> io::Result<()> {
+        let app = routes::build_router(self.state, self.telegram);
+        let refreshing = tokio::spawn(self.refresher.run(Schedule::DEPLOYED));
+        let served = axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown)
+            .await;
+        refreshing.abort();
+        served
+    }
 }

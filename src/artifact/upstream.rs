@@ -13,15 +13,27 @@ use bytes::Bytes;
 use http_body_util::{
     BodyExt,
     Empty,
+    LengthLimitError,
     Limited,
 };
 use hyper::{
+    body::Incoming,
     header,
+    Response,
     StatusCode,
     Uri,
 };
-use hyper_util::rt::TokioExecutor;
-use tokio::sync::watch;
+use hyper_util::{
+    client::legacy,
+    rt::TokioExecutor,
+};
+use tokio::{
+    sync::watch,
+    time::{
+        sleep,
+        timeout,
+    },
+};
 
 use super::{
     policy,
@@ -31,6 +43,7 @@ use super::{
 };
 use crate::{
     error::Error,
+    metrics::Metrics,
     origin::{
         Admitted,
         Origin,
@@ -73,7 +86,7 @@ impl Schedule {
 /// The client one deployment retrieves with: one pooled connection over TLS
 /// whose anchors are compiled in from `webpki-roots`. No system trust store
 /// is read.
-type Client = hyper_util::client::legacy::Client<Connector, Empty<Bytes>>;
+type Client = legacy::Client<Connector, Empty<Bytes>>;
 
 /// Why a retrieval did not produce a document. Every variant is a refusal,
 /// never a repair.
@@ -183,8 +196,7 @@ impl Upstream {
         Ok(Upstream {
             uri,
             origin: origin.clone(),
-            client: hyper_util::client::legacy::Client::builder(TokioExecutor::new())
-                .build(connector()),
+            client: legacy::Client::builder(TokioExecutor::new()).build(connector()),
         })
     }
 
@@ -240,7 +252,7 @@ impl Upstream {
 
     /// One conditional GET, under one budget.
     async fn fetch(&self, etag: Option<&str>) -> Result<Fetched, FetchError> {
-        tokio::time::timeout(REQUEST_TIMEOUT, self.exchange(etag))
+        timeout(REQUEST_TIMEOUT, self.exchange(etag))
             .await
             .map_err(|_| FetchError::unreachable("the retrieval timed out"))?
     }
@@ -309,9 +321,7 @@ pub fn is_html(media: &str) -> bool {
 
 impl Fetched {
     /// The artifact read out of a `200`.
-    async fn of(
-        response: hyper::Response<hyper::body::Incoming>,
-    ) -> Result<Fetched, FetchError> {
+    async fn of(response: Response<Incoming>) -> Result<Fetched, FetchError> {
         let (parts, body) = response.into_parts();
         let header = |name: header::HeaderName| {
             parts.headers.get(name).and_then(|v| v.to_str().ok())
@@ -337,12 +347,10 @@ impl Fetched {
         let body = Limited::new(body, policy::MAX_ARTIFACT_BYTES)
             .collect()
             .await
-            .map_err(
-                |e| match e.downcast_ref::<http_body_util::LengthLimitError>() {
-                    Some(_) => FetchError::TooLarge,
-                    None => FetchError::unreachable(format!("reading the body: {e}")),
-                },
-            )?;
+            .map_err(|e| match e.downcast_ref::<LengthLimitError>() {
+                Some(_) => FetchError::TooLarge,
+                None => FetchError::unreachable(format!("reading the body: {e}")),
+            })?;
         let html = String::from_utf8(Vec::from(body.to_bytes()))
             .map_err(|_| FetchError::NotUtf8)?;
         Ok(Fetched::Fresh { html, hashes, etag })
@@ -359,7 +367,7 @@ pub struct Refresher {
     allowed_origins: Arc<[Admitted]>,
     callback: watch::Sender<Option<Arc<Published>>>,
     failure: watch::Sender<Option<String>>,
-    metrics: Arc<crate::metrics::Metrics>,
+    metrics: Arc<Metrics>,
 }
 
 impl Refresher {
@@ -371,7 +379,7 @@ impl Refresher {
         allowed_origins: Arc<[Admitted]>,
         callback: watch::Sender<Option<Arc<Published>>>,
         failure: watch::Sender<Option<String>>,
-        metrics: Arc<crate::metrics::Metrics>,
+        metrics: Arc<Metrics>,
     ) -> Refresher {
         Refresher {
             upstream,
@@ -392,7 +400,7 @@ impl Refresher {
         let mut delay = Duration::ZERO;
         let mut backoff = schedule.floor;
         loop {
-            tokio::time::sleep(delay).await;
+            sleep(delay).await;
             match self.revalidate().await {
                 Ok(replaced) => {
                     if replaced {

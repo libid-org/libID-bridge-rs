@@ -1,7 +1,6 @@
 //! Starting a deployment and serving it.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 mod root {
@@ -12,9 +11,19 @@ mod root {
         *,
     };
 
+    use tokio::{
+        net::{
+            TcpListener,
+            TcpStream,
+        },
+        sync::oneshot,
+    };
+
     use crate::common::{
         self,
+        Client,
         Distribution,
+        Record,
     };
 
     /// The state of a deployment started on the fixture configuration with
@@ -29,9 +38,8 @@ mod root {
     #[tokio::test]
     async fn an_omitted_ccdp_origin_selects_the_canonical_distribution() {
         let state = started(&[]).await;
-        let record: serde_json::Value =
-            serde_json::from_slice(&state.ceremony_config).unwrap();
-        assert_eq!(record["ccdpOrigin"], Distribution::shared().origin());
+        let record: Record = serde_json::from_slice(&state.ceremony_config).unwrap();
+        assert_eq!(record.ccdp_origin, Distribution::shared().origin());
     }
 
     /// The record is composed at startup and the document is retrieved
@@ -292,17 +300,15 @@ mod root {
             r#"[{"id":"google","client_id":"g"},{"id":"x","client_id":"xc"},{"id":"github","client_id":"gh","client_credential":"c0ffee"}]"#,
         ])
         .await;
-        let record: serde_json::Value =
-            serde_json::from_slice(&state.ceremony_config).unwrap();
-        let platforms = record["platforms"].as_object().unwrap();
-        let mut names: Vec<&str> = platforms.keys().map(String::as_str).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["github", "google", "x"]);
-        assert_eq!(platforms["google"], serde_json::json!({ "clientId": "g" }));
-        assert_eq!(platforms["x"], serde_json::json!({ "clientId": "xc" }));
+        let record: Record = serde_json::from_slice(&state.ceremony_config).unwrap();
+        let entries: Vec<_> = record.platforms.into_iter().collect();
         assert_eq!(
-            platforms["github"],
-            serde_json::json!({ "clientId": "gh", "clientCredential": "c0ffee" })
+            entries,
+            [
+                ("github".to_owned(), Client::of("gh", Some("c0ffee"))),
+                ("google".to_owned(), Client::of("g", None)),
+                ("x".to_owned(), Client::of("xc", None)),
+            ]
         );
     }
 
@@ -310,11 +316,10 @@ mod root {
     #[tokio::test]
     async fn the_fixture_deployment_publishes_its_credential() {
         let state = started(&[]).await;
-        let record: serde_json::Value =
-            serde_json::from_slice(&state.ceremony_config).unwrap();
+        let record: Record = serde_json::from_slice(&state.ceremony_config).unwrap();
         assert_eq!(
-            record["platforms"]["github"]["clientCredential"],
-            common::CLIENT_CREDENTIAL
+            record.platforms["github"].client_credential.as_deref(),
+            Some(common::CLIENT_CREDENTIAL)
         );
     }
 
@@ -334,14 +339,14 @@ mod root {
         };
 
         let bridge = Bridge::start(&common::config(&[])).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve(bridge, listener, async {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let server = tokio::spawn(bridge.serve(listener, async {
             let _ = stopped.await;
         }));
 
-        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut socket = TcpStream::connect(address).await.unwrap();
         socket
             .write_all(
                 b"GET /health HTTP/1.1\r\nhost: bridge\r\nconnection: close\r\n\r\n",

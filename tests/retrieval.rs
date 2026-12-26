@@ -1,7 +1,6 @@
 //! Retrieving the callback artifact, and the refresher that keeps it current.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 mod upstream {
@@ -16,45 +15,57 @@ mod upstream {
     };
     use libid_bridge_rs::{
         artifact::{
+            policy::{
+                ArtifactError,
+                MARKER,
+                MAX_ARTIFACT_BYTES,
+            },
             upstream::*,
             Published,
         },
+        config::Settings,
         origin::{
             Admitted,
             Origin,
         },
+        Bridge,
+    };
+    use tokio::{
+        net::TcpListener,
+        runtime::Runtime,
+    };
+    use tokio_rustls::{
+        rustls::{
+            pki_types::PrivateKeyDer,
+            ServerConfig,
+        },
+        TlsAcceptor,
     };
 
     use crate::common::{
         self,
         Distribution,
         Reply,
+        ARTIFACT,
     };
 
     fn origin(spelling: &str) -> Origin {
         Origin::parse("T", spelling).expect("an origin the tests dial")
     }
 
-    /// A Distribution as a deployment retrieves from it.
-    fn upstream(distribution: &Distribution) -> Upstream {
-        Upstream::new(&origin(distribution.origin())).expect("a URL the tests dial")
-    }
-
     /// An `https` origin that presents a certificate nothing trusts.
     async fn untrusted_tls_origin() -> String {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
             .expect("a self-signed certificate");
-        let config = tokio_rustls::rustls::ServerConfig::builder()
+        let config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.cert.der().clone()],
-                tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(
-                    cert.key_pair.serialize_der().into(),
-                ),
+                PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into()),
             )
             .expect("a server configuration");
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
@@ -80,60 +91,74 @@ mod upstream {
         vec![Admitted::Exact(origin("https://app.example"))]
     }
 
-    /// A deployment pointed at a fixture Distribution, started the way the
-    /// binary starts one and given the one retrieval its refresher would
-    /// make first.
-    async fn bridge(distribution: &Distribution) -> libid_bridge_rs::Bridge {
-        let bridge =
-            libid_bridge_rs::Bridge::start(&config(distribution.origin())).unwrap();
-        bridge
-            .refresher
-            .revalidate()
-            .await
-            .expect("the fixture Distribution answers the artifact");
-        bridge
-    }
-
     /// A healthy Distribution, a deployment pointed at it, and what that
     /// deployment published.
-    async fn deployed() -> (Distribution, libid_bridge_rs::Bridge, Arc<Published>) {
+    async fn deployed() -> (Distribution, Bridge, Arc<Published>) {
         let distribution = Distribution::healthy().await;
-        let bridge = bridge(&distribution).await;
-        let before = published(&bridge);
+        let bridge = distribution.bridge().await;
+        let before = bridge.published();
         (distribution, bridge, before)
     }
 
-    /// What a deployment is serving. It has published one by the time any of
-    /// these tests looks.
-    fn published(bridge: &libid_bridge_rs::Bridge) -> Arc<Published> {
-        bridge
-            .state
-            .callback
-            .borrow()
-            .clone()
-            .expect("a document is published")
-    }
-
     /// A deployment pointed at this test's own Distribution.
-    fn config(ccdp_origin: &str) -> libid_bridge_rs::config::Settings {
+    fn config(ccdp_origin: &str) -> Settings {
         common::config(&["--ccdp-origin", ccdp_origin])
     }
 
-    fn served(bridge: &libid_bridge_rs::Bridge) -> String {
-        String::from_utf8(published(bridge).document.body.to_vec()).unwrap()
+    impl Distribution {
+        /// This Distribution as a deployment retrieves from it.
+        fn upstream(&self) -> Upstream {
+            Upstream::new(&origin(self.origin())).expect("a URL the tests dial")
+        }
+
+        /// A deployment pointed at this Distribution, started the way the
+        /// binary starts one and given the one retrieval its refresher would
+        /// make first.
+        async fn bridge(&self) -> Bridge {
+            let bridge = Bridge::start(&config(self.origin())).unwrap();
+            bridge
+                .refresher
+                .revalidate()
+                .await
+                .expect("the fixture Distribution answers the artifact");
+            bridge
+        }
+    }
+
+    trait Serving {
+        /// What a deployment is serving. It has published one by the time any
+        /// of these tests looks.
+        fn published(&self) -> Arc<Published>;
+
+        /// The document of it, as text.
+        fn served(&self) -> String;
+    }
+
+    impl Serving for Bridge {
+        fn published(&self) -> Arc<Published> {
+            self.state
+                .callback
+                .borrow()
+                .clone()
+                .expect("a document is published")
+        }
+
+        fn served(&self) -> String {
+            String::from_utf8(self.published().document.body.to_vec()).unwrap()
+        }
     }
 
     /// A deployment serves the artifact its Distribution built.
     #[tokio::test]
     async fn a_retrieved_artifact_is_what_gets_served() {
         let distribution = Distribution::healthy().await;
-        let bridge = bridge(&distribution).await;
+        let bridge = distribution.bridge().await;
 
-        let published = published(&bridge);
+        let published = bridge.published();
         assert_eq!(published.etag.as_deref(), Some("W/\"the-artifact\""));
         // Composed: the deployment's data is in the document, the marker gone.
-        assert!(served(&bridge).contains("https://app.example"));
-        assert!(!served(&bridge).contains(libid_bridge_rs::artifact::policy::MARKER));
+        assert!(bridge.served().contains("https://app.example"));
+        assert!(!bridge.served().contains(MARKER));
         // And the policy names the hash of what is being served.
         assert!(published
             .document
@@ -152,7 +177,7 @@ mod upstream {
             ..Reply::artifact()
         })
         .await;
-        let bridge = libid_bridge_rs::Bridge::start(&config(distribution.origin()))
+        let bridge = Bridge::start(&config(distribution.origin()))
             .expect("a deployment starts without its Distribution");
         bridge
             .refresher
@@ -175,7 +200,7 @@ mod upstream {
         let replaced = bridge.refresher.revalidate().await.unwrap();
         assert!(!replaced, "a 304 replaces nothing");
         // The same value, not an equal one: nothing was composed again.
-        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+        assert!(Arc::ptr_eq(&before, &bridge.published()));
     }
 
     /// The artifact as before, under a policy naming other hashes.
@@ -190,14 +215,21 @@ mod upstream {
     /// A hash source the fixture artifact does not arrive with.
     const OTHER_HASH: &str = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
 
-    /// What is served has the body it had, under a policy naming the new hash.
-    fn assert_only_the_policy_changed(before: &Published, after: &Published) {
-        assert_eq!(after.document.body, before.document.body);
-        let policy = after.document.csp.to_str().unwrap();
-        assert!(
-            policy.contains(&format!("script-src {OTHER_HASH};")),
-            "{policy}"
-        );
+    trait Replacement {
+        /// What is served has the body it had `before`, under a policy naming
+        /// the new hash.
+        fn assert_only_the_policy_changed(&self, before: &Published);
+    }
+
+    impl Replacement for Published {
+        fn assert_only_the_policy_changed(&self, before: &Published) {
+            assert_eq!(self.document.body, before.document.body);
+            let policy = self.document.csp.to_str().unwrap();
+            assert!(
+                policy.contains(&format!("script-src {OTHER_HASH};")),
+                "{policy}"
+            );
+        }
     }
 
     /// A `304` that carries another policy replaces the policy of the
@@ -209,8 +241,8 @@ mod upstream {
 
         assert!(bridge.refresher.revalidate().await.unwrap());
 
-        let after = published(&bridge);
-        assert_only_the_policy_changed(&before, &after);
+        let after = bridge.published();
+        after.assert_only_the_policy_changed(&before);
         assert_eq!(after.etag, before.etag);
     }
 
@@ -222,13 +254,13 @@ mod upstream {
             ..Reply::artifact()
         })
         .await;
-        let bridge = bridge(&distribution).await;
-        let before = published(&bridge);
+        let bridge = distribution.bridge().await;
+        let before = bridge.published();
         distribution.now_serves(under_another_policy(None));
 
         assert!(bridge.refresher.revalidate().await.unwrap());
 
-        assert_only_the_policy_changed(&before, &published(&bridge));
+        bridge.published().assert_only_the_policy_changed(&before);
     }
 
     /// A `304` need not repeat the policy; without one nothing is replaced.
@@ -241,7 +273,7 @@ mod upstream {
         });
 
         assert!(!bridge.refresher.revalidate().await.unwrap());
-        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+        assert!(Arc::ptr_eq(&before, &bridge.published()));
     }
 
     /// The policy of a `304` is held to the rule of a `200`: hashes alone.
@@ -259,7 +291,7 @@ mod upstream {
             .await
             .expect_err("a policy that is not hash-only");
         assert!(matches!(refusal, FetchError::Artifact(_)), "{refusal}");
-        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+        assert!(Arc::ptr_eq(&before, &bridge.published()));
     }
 
     /// A failed refresh retains the last valid result and its validator.
@@ -279,9 +311,9 @@ mod upstream {
             .expect_err("an artifact with no slot is not serveable");
         assert!(matches!(refusal, FetchError::Artifact(_)), "{refusal}");
 
-        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+        assert!(Arc::ptr_eq(&before, &bridge.published()));
         assert_eq!(
-            published(&bridge).etag.as_deref(),
+            bridge.published().etag.as_deref(),
             Some("W/\"the-artifact\"")
         );
     }
@@ -295,7 +327,7 @@ mod upstream {
 
         assert!(bridge.refresher.revalidate().await.unwrap());
 
-        let after = published(&bridge);
+        let after = bridge.published();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after.etag.as_deref(), Some("W/\"the-replacement\""));
         // One value replaced: the policy names the hashes of the document served.
@@ -320,7 +352,7 @@ mod upstream {
     #[tokio::test]
     async fn the_loop_survives_a_failed_refresh_and_replaces_on_a_later_one() {
         let (distribution, bridge, before) = deployed().await;
-        let libid_bridge_rs::Bridge {
+        let Bridge {
             state, refresher, ..
         } = bridge;
 
@@ -363,8 +395,8 @@ mod upstream {
             etag: None,
             ..Reply::artifact()
         });
-        let bridge = bridge(&distribution).await;
-        let before = published(&bridge);
+        let bridge = distribution.bridge().await;
+        let before = bridge.published();
         assert_eq!(before.etag, None, "the Distribution sent no validator");
 
         for _ in 0..3 {
@@ -377,13 +409,13 @@ mod upstream {
                 "the same document is not a replacement"
             );
         }
-        assert!(Arc::ptr_eq(&before, &published(&bridge)));
+        assert!(Arc::ptr_eq(&before, &bridge.published()));
 
         // A document that did change is published, validator or not.
         distribution.now_serves(Reply {
             etag: None,
             // Outside the modules, so the hashes its policy names still hold.
-            body: crate::common::ARTIFACT.replace("<title>libID", "<title>libID "),
+            body: ARTIFACT.replace("<title>libID", "<title>libID "),
             ..Reply::artifact()
         });
         assert!(bridge
@@ -391,7 +423,7 @@ mod upstream {
             .revalidate()
             .await
             .expect("a refresh that reaches the Distribution"));
-        assert!(!Arc::ptr_eq(&before, &published(&bridge)));
+        assert!(!Arc::ptr_eq(&before, &bridge.published()));
     }
 
     /// An artifact served without a hash-only `script-src` is refused: the
@@ -400,7 +432,7 @@ mod upstream {
     #[tokio::test]
     async fn an_artifact_whose_policy_is_not_hash_only_is_refused() {
         let distribution = Distribution::healthy().await;
-        let bridge = bridge(&distribution).await;
+        let bridge = distribution.bridge().await;
 
         for policy in [
             None,
@@ -421,11 +453,7 @@ mod upstream {
             assert!(
                 matches!(
                     refusal,
-                    FetchError::Artifact(
-                        libid_bridge_rs::artifact::policy::ArtifactError::UpstreamPolicy(
-                            _
-                        )
-                    )
+                    FetchError::Artifact(ArtifactError::UpstreamPolicy(_))
                 ),
                 "{refusal}"
             );
@@ -433,7 +461,7 @@ mod upstream {
 
         // What the deployment published at startup is still what it serves.
         assert_eq!(
-            published(&bridge).etag.as_deref(),
+            bridge.published().etag.as_deref(),
             Some("W/\"the-artifact\"")
         );
     }
@@ -442,7 +470,7 @@ mod upstream {
     #[tokio::test]
     async fn a_redirect_is_refused_rather_than_followed() {
         let distribution = Distribution::healthy().await;
-        let bridge = bridge(&distribution).await;
+        let bridge = distribution.bridge().await;
         distribution.now_serves(Reply {
             status: StatusCode::FOUND,
             etag: None,
@@ -465,8 +493,7 @@ mod upstream {
     /// A body over the bound is refused, with or without a `content-length`.
     #[tokio::test]
     async fn a_body_over_the_bound_is_refused() {
-        let oversize =
-            "x".repeat(libid_bridge_rs::artifact::policy::MAX_ARTIFACT_BYTES + 1);
+        let oversize = "x".repeat(MAX_ARTIFACT_BYTES + 1);
         for chunked in [false, true] {
             let distribution = Distribution::serving(Reply {
                 etag: None,
@@ -476,7 +503,7 @@ mod upstream {
             })
             .await;
             let refusal = refused(
-                upstream(&distribution),
+                distribution.upstream(),
                 &format!("chunked={chunked}: an oversize body is refused"),
             )
             .await;
@@ -505,7 +532,7 @@ mod upstream {
             })
             .await;
             let refusal =
-                refused(upstream(&distribution), "this is not the artifact").await;
+                refused(distribution.upstream(), "this is not the artifact").await;
             assert!(
                 matches!(refusal, FetchError::Media(_)),
                 "{media:?}: {refusal}"
@@ -538,7 +565,7 @@ mod upstream {
     #[tokio::test]
     async fn the_request_carries_nothing_a_deployment_did_not_configure() {
         let distribution = Distribution::healthy().await;
-        let bridge = bridge(&distribution).await;
+        let bridge = distribution.bridge().await;
         bridge.refresher.revalidate().await.unwrap();
 
         let requests = distribution.requests();
@@ -577,10 +604,10 @@ mod upstream {
     /// dropped when the test returns.
     #[test]
     fn a_distribution_outlives_the_runtime_that_started_it() {
-        let runtime = || tokio::runtime::Runtime::new().unwrap();
+        let runtime = || Runtime::new().unwrap();
         let distribution = runtime().block_on(Distribution::healthy());
         let published =
-            runtime().block_on(upstream(&distribution).retrieve(&origins(), None));
+            runtime().block_on(distribution.upstream().retrieve(&origins(), None));
         assert!(published.unwrap().is_some());
     }
     /// A peer presenting a certificate the compiled-in anchors do not carry is
@@ -610,7 +637,7 @@ mod upstream {
         })
         .await;
         let refusal = refused(
-            upstream(&distribution),
+            distribution.upstream(),
             "an encoded body is not the artifact this bridge would hash",
         )
         .await;
@@ -628,7 +655,7 @@ mod upstream {
         })
         .await;
         let refusal = refused(
-            upstream(&distribution),
+            distribution.upstream(),
             "an unasked 304 leaves nothing to serve",
         )
         .await;
@@ -636,8 +663,7 @@ mod upstream {
             matches!(refusal, FetchError::UnaskedNotModified),
             "{refusal}"
         );
-        let bridge =
-            libid_bridge_rs::Bridge::start(&config(distribution.origin())).unwrap();
+        let bridge = Bridge::start(&config(distribution.origin())).unwrap();
         assert!(bridge.refresher.revalidate().await.is_err());
         assert!(bridge.state.callback.borrow().is_none());
     }
@@ -648,8 +674,8 @@ mod upstream {
     #[tokio::test]
     async fn the_host_header_omits_a_default_port() {
         let distribution = Distribution::healthy().await;
-        let _ = bridge(&distribution).await;
-        let host = distribution.requests()[0][hyper::header::HOST]
+        let _ = distribution.bridge().await;
+        let host = distribution.requests()[0][header::HOST]
             .to_str()
             .unwrap()
             .to_owned();

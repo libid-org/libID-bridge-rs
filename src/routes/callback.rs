@@ -23,6 +23,7 @@ use axum::{
     },
 };
 
+use super::RequestBody as _;
 use crate::state::AppState;
 
 /// `cross-origin-opener-policy`, which is not one of the constants `header`
@@ -63,7 +64,7 @@ const RETRY_AFTER: &str = "5";
 
 /// `GET {callback path}`.
 pub async fn callback(State(state): State<Arc<AppState>>, body: Body) -> Response {
-    if crate::routes::carries_body(&body) {
+    if body.is_carried() {
         return StatusCode::BAD_REQUEST.into_response();
     }
 

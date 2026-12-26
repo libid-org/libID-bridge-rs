@@ -7,8 +7,6 @@
 use std::sync::Arc;
 
 use super::{
-    admission,
-    grant,
     refuse,
     Admission,
     UNADMITTED,
@@ -18,14 +16,17 @@ use crate::{
     deployment::printable_without_whitespace,
     state::AppState,
     telegram::{
-        is_json,
         CallError,
+        Headers as _,
         Reply,
         Telegram,
     },
 };
 use axum::{
-    body::Body,
+    body::{
+        to_bytes,
+        Body,
+    },
     extract::{
         RawQuery,
         State,
@@ -37,6 +38,10 @@ use axum::{
         StatusCode,
     },
     response::Response,
+};
+use serde::{
+    de::IgnoredAny,
+    Deserialize,
 };
 
 /// What Telegram's routes read: the deployment's state, and Telegram.
@@ -55,17 +60,17 @@ const MAX_FIELD_BYTES: usize = 512;
 const MAX_LOGGED_ERROR: usize = 64;
 
 /// A swap's answer as read for its outcome: its `error` field alone.
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 struct Answer {
     error: Option<ErrorField>,
 }
 
 /// A swap answer's `error`: a string, or any other JSON.
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum ErrorField {
     Code(String),
-    Other(serde::de::IgnoredAny),
+    Other(IgnoredAny),
 }
 
 impl ErrorField {
@@ -84,7 +89,7 @@ impl ErrorField {
 }
 
 /// The swap request body.
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Swap {
     code: String,
@@ -115,14 +120,12 @@ async fn read_swap(
     if let Some(message) = super::queried(query) {
         return Err(message.into());
     }
-    if !is_json(headers) {
+    if !headers.is_json() {
         return Err("the request body must be Content-Type: application/json".into());
     }
-    let bytes = axum::body::to_bytes(body, MAX_SWAP_BYTES)
-        .await
-        .map_err(|_| {
-            format!("the request body could not be read within {MAX_SWAP_BYTES} bytes")
-        })?;
+    let bytes = to_bytes(body, MAX_SWAP_BYTES).await.map_err(|_| {
+        format!("the request body could not be read within {MAX_SWAP_BYTES} bytes")
+    })?;
     let swap: Swap = serde_json::from_slice(&bytes).map_err(|_| {
         "the request body must be {\"code\", \"codeVerifier\", \"redirectUri\"}, all strings"
     })?;
@@ -162,7 +165,7 @@ impl Reply {
     fn swap_outcome(&self) -> &'static str {
         let headers = &self.headers;
         let readable =
-            is_json(headers) && !headers.contains_key(header::CONTENT_ENCODING);
+            headers.is_json() && !headers.contains_key(header::CONTENT_ENCODING);
         let read = readable.then(|| serde_json::from_slice::<Answer>(&self.body).ok());
         match read.flatten() {
             Some(Answer { error: Some(error) }) => {
@@ -187,7 +190,9 @@ pub async fn preflight(
     State(state): State<TelegramState>,
     headers: HeaderMap,
 ) -> Response {
-    grant(&state.app, &headers, "POST, OPTIONS", Some("content-type"))
+    state
+        .app
+        .grant(&headers, "POST, OPTIONS", Some("content-type"))
 }
 
 /// `OPTIONS` on the key list: granting `GET`.
@@ -195,7 +200,7 @@ pub async fn keys_preflight(
     State(state): State<TelegramState>,
     headers: HeaderMap,
 ) -> Response {
-    grant(&state.app, &headers, "GET", None)
+    state.app.grant(&headers, "GET", None)
 }
 
 /// `POST /api/v1/ceremony/telegram/token`.
@@ -205,8 +210,7 @@ pub async fn token(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(origin) = admission(&state.app, &headers).map(Admission::allow_origin)
-    else {
+    let Some(origin) = state.app.admission(&headers).map(Admission::allow_origin) else {
         return refuse(StatusCode::FORBIDDEN, UNADMITTED, None);
     };
     let swap = match read_swap(query, &headers, body).await {
@@ -236,8 +240,7 @@ pub async fn keys(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(origin) = admission(&state.app, &headers).map(Admission::allow_origin)
-    else {
+    let Some(origin) = state.app.admission(&headers).map(Admission::allow_origin) else {
         return refuse(StatusCode::FORBIDDEN, UNADMITTED, None);
     };
     if let Some(message) = super::malformed(query, &body) {

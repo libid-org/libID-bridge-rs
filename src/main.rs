@@ -2,17 +2,17 @@
 
 use libid_bridge_rs::{
     config::Cli,
-    serve,
     signals::StopSignals,
     Bridge,
 };
+use tokio::net::TcpListener;
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -23,14 +23,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Caught before the address is announced, so none is missed after it.
     let signals = StopSignals::new()?;
-    let listener =
-        tokio::net::TcpListener::bind(format!("{}:{}", cli.host, cli.port)).await?;
+    let listener = TcpListener::bind(format!("{}:{}", cli.host, cli.port)).await?;
     tracing::info!("libid-bridge-rs listening on {}", listener.local_addr()?);
 
-    serve(bridge, listener, async {
-        let signal = signals.received().await;
-        tracing::info!(signal, "shutting down");
-    })
-    .await?;
+    bridge
+        .serve(listener, async {
+            let signal = signals.received().await;
+            tracing::info!(signal, "shutting down");
+        })
+        .await?;
     Ok(())
 }

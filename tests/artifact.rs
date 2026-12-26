@@ -16,7 +16,10 @@ mod artifact {
         },
     };
 
-    use crate::common::ARTIFACT as FIXTURE;
+    use crate::common::{
+        artifact_hashes,
+        ARTIFACT as FIXTURE,
+    };
 
     fn origin(spelling: &str) -> Origin {
         Origin::parse("T", spelling).unwrap()
@@ -39,7 +42,7 @@ mod artifact {
     ) -> Result<CallbackDocument, ArtifactError> {
         CallbackDocument::compose(
             html,
-            &crate::common::artifact_hashes(),
+            &artifact_hashes(),
             &DeploymentInputs {
                 ccdp_origin: &origin("https://ccdp.example"),
                 allowed_origins,
@@ -47,15 +50,22 @@ mod artifact {
         )
     }
 
-    fn text(doc: &CallbackDocument) -> String {
-        String::from_utf8(doc.body.to_vec()).unwrap()
+    trait Text {
+        /// The document served, as text.
+        fn text(&self) -> String;
+    }
+
+    impl Text for CallbackDocument {
+        fn text(&self) -> String {
+            String::from_utf8(self.body.to_vec()).unwrap()
+        }
     }
 
     /// The artifact a live Distribution serves composes, and what is served
     /// carries the deployment's data where the marker was.
     #[test]
     fn the_artifact_of_a_live_distribution_composes() {
-        let served = text(&compose(FIXTURE).unwrap());
+        let served = compose(FIXTURE).unwrap().text();
         assert!(!served.contains(policy::MARKER));
         assert!(served.contains(
             r#"[["https://app.example","https://ccdp.example"],"https://ccdp.example"]"#
@@ -72,7 +82,7 @@ mod artifact {
             Admitted::Every,
             Admitted::Exact(origin("https://ccdp.example")),
         ];
-        let served = text(&composed_for(FIXTURE, &members).unwrap());
+        let served = composed_for(FIXTURE, &members).unwrap().text();
         assert!(served.contains(
             r#"[["*.handles.link","*","https://ccdp.example"],"https://ccdp.example"]"#
         ));
@@ -82,7 +92,7 @@ mod artifact {
     /// it arrived, so no byte a declared hash covers moves.
     #[test]
     fn substitution_touches_only_the_marker() {
-        let served = text(&compose(FIXTURE).unwrap());
+        let served = compose(FIXTURE).unwrap().text();
         let at = FIXTURE.find(policy::MARKER).unwrap();
         assert_eq!(&served[..at], &FIXTURE[..at]);
         let after = at + policy::MARKER.len();
@@ -120,7 +130,7 @@ mod artifact {
             "default-src 'none'; object-src 'none'; base-uri 'none'; \
              form-action 'none'; frame-ancestors 'none'"
         ));
-        for source in crate::common::artifact_hashes() {
+        for source in artifact_hashes() {
             assert!(csp.contains(&source), "{csp}");
         }
         assert!(csp.contains("frame-src 'none'"), "{csp}");
@@ -134,7 +144,7 @@ mod artifact {
     /// markup, whatever the deployment is called.
     #[test]
     fn inserted_data_cannot_be_read_as_markup() {
-        let rendered = json(&serde_json::json!(["</script><script>", "\u{2028}\u{e9}"]));
+        let rendered = Island(["</script><script>", "\u{2028}\u{e9}"]).to_string();
         assert!(rendered.is_ascii());
         for forbidden in ['<', '>', '&'] {
             assert!(!rendered.contains(forbidden), "{rendered}");

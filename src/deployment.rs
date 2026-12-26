@@ -4,17 +4,16 @@
 //! them. Nothing here is bound; only Telegram's client secret is read.
 
 use std::{
+    collections::BTreeMap,
     io::Read as _,
     path::PathBuf,
     sync::Arc,
 };
 
 use bytes::Bytes;
-use serde::Deserialize;
-use serde_json::{
-    json,
-    Map,
-    Value,
+use serde::{
+    Deserialize,
+    Serialize,
 };
 
 use crate::{
@@ -373,31 +372,43 @@ pub struct CeremonyConfig<'a> {
     pub platforms: &'a [PlatformProfile],
 }
 
-impl CeremonyConfig<'_> {
-    /// The record: `ccdpOrigin`, and under `platforms` each enabled
-    /// platform's entry by its id, in the order `serde_json::Map` keeps its
-    /// keys. An entry is the platform's `clientId` and, where its ceremony
-    /// sends one, `clientCredential`.
-    fn record(&self) -> Value {
-        let mut by_id = Map::new();
-        for p in self.platforms {
-            let mut entry = json!({ "clientId": p.client_id });
-            if let Some(credential) = p.client_credential.as_deref() {
-                entry["clientCredential"] = Value::from(credential);
-            }
-            by_id.insert(p.id.to_string(), entry);
-        }
-        json!({
-            "ccdpOrigin": self.ccdp_origin,
-            "platforms": Value::Object(by_id),
-        })
-    }
+/// The record a caller reads. Its fields stand in the order they are served
+/// in, by name, as those of each entry do.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Record<'a> {
+    ccdp_origin: &'a Origin,
+    /// Each enabled platform's entry by its id.
+    platforms: BTreeMap<String, Entry<'a>>,
+}
 
-    /// That record as the bytes it is served in, serialized once at startup.
+/// What the record says of one platform.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry<'a> {
+    /// Where the platform's ceremony sends one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_credential: Option<&'a str>,
+    client_id: &'a str,
+}
+
+impl CeremonyConfig<'_> {
+    /// The record as the bytes it is served in, serialized once at startup.
     pub fn serialized(&self) -> Bytes {
+        let entries = self.platforms.iter().map(|p| {
+            let entry = Entry {
+                client_credential: p.client_credential.as_deref(),
+                client_id: &p.client_id,
+            };
+            (p.id.to_string(), entry)
+        });
+        let record = Record {
+            ccdp_origin: self.ccdp_origin,
+            platforms: entries.collect(),
+        };
         Bytes::from(
-            serde_json::to_vec(&self.record())
-                .expect("a Value of string keys serializes into memory"),
+            serde_json::to_vec(&record)
+                .expect("a record of string keys serializes into memory"),
         )
     }
 }

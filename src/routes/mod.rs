@@ -30,6 +30,7 @@ use axum::{
         Body,
         HttpBody as _,
     },
+    extract::State,
     http::{
         header,
         HeaderMap,
@@ -37,6 +38,7 @@ use axum::{
         HeaderValue,
         StatusCode,
     },
+    middleware::map_response,
     response::{
         IntoResponse,
         Response,
@@ -49,11 +51,12 @@ use axum::{
     Json,
     Router,
 };
-use serde_json::json;
+use serde::Serialize;
 
 use crate::{
     origin::Observed,
     state::AppState,
+    telegram::Telegram,
 };
 
 /// How many `Origin` headers a request carried. The configuration route
@@ -80,11 +83,18 @@ impl<'a> Origins<'a> {
     }
 }
 
-/// Whether a request carries a body: whether its body stream is still open
-/// after the head, as any `Transfer-Encoding` or a `Content-Length` above zero
-/// leaves it over HTTP/1. Only Telegram's swap takes one.
-pub fn carries_body(body: &Body) -> bool {
-    !body.is_end_stream()
+/// The body of a request.
+trait RequestBody {
+    /// Whether the request carries one: whether its stream is still open after
+    /// the head, as any `Transfer-Encoding` or a `Content-Length` above zero
+    /// leaves it over HTTP/1. Only Telegram's swap takes one.
+    fn is_carried(&self) -> bool;
+}
+
+impl RequestBody for Body {
+    fn is_carried(&self) -> bool {
+        !self.is_end_stream()
+    }
 }
 
 /// Why a route taking no query refuses this request.
@@ -96,8 +106,10 @@ fn queried(query: Option<String>) -> Option<&'static str> {
 
 /// Why a route taking neither a query nor a body refuses this request.
 fn malformed(query: Option<String>, body: &Body) -> Option<&'static str> {
-    queried(query)
-        .or_else(|| carries_body(body).then_some("this route takes no request body"))
+    queried(query).or_else(|| {
+        body.is_carried()
+            .then_some("this route takes no request body")
+    })
 }
 
 /// What `Vary` names on every admitted-origin response: `Origin` and
@@ -139,70 +151,77 @@ impl Admission {
     }
 }
 
-/// How this request is admitted, or `None`.
-///
-/// One `Origin` must be admitted by a member of the admission set: `null`, a
-/// malformed value, an unadmitted one and two headers are refused whatever
-/// else the request carries. With no `Origin`, exactly one `Sec-Fetch-Site:
-/// same-origin` admits. `Referer`, the request host and absent fetch
-/// metadata admit nothing.
-fn admission(state: &AppState, headers: &HeaderMap) -> Option<Admission> {
-    match Origins::of(headers) {
-        Origins::One(origin) => {
-            // Canonicality is the precondition of every membership test and
-            // depends on no member, so the header is read once however long
-            // the admission set is.
-            let observed = Observed::stamped(origin.to_str().ok()?)?;
-            state
-                .allowed_origins
-                .iter()
-                .any(|member| member.admits(observed))
-                .then(|| Admission::Listed(origin.clone()))
-        }
-        Origins::Several => None,
-        Origins::Absent => {
-            let mut sites = headers.get_all(SEC_FETCH_SITE).iter();
-            match (sites.next(), sites.next()) {
-                (Some(site), None) if site == "same-origin" => {
-                    Some(Admission::SameOrigin)
+impl AppState {
+    /// How a request carrying `headers` is admitted, or `None`.
+    ///
+    /// One `Origin` must be admitted by a member of the admission set: `null`, a
+    /// malformed value, an unadmitted one and two headers are refused whatever
+    /// else the request carries. With no `Origin`, exactly one `Sec-Fetch-Site:
+    /// same-origin` admits. `Referer`, the request host and absent fetch
+    /// metadata admit nothing.
+    fn admission(&self, headers: &HeaderMap) -> Option<Admission> {
+        match Origins::of(headers) {
+            Origins::One(origin) => {
+                // Canonicality is the precondition of every membership test and
+                // depends on no member, so the header is read once however long
+                // the admission set is.
+                let observed = Observed::stamped(origin.to_str().ok()?)?;
+                self.allowed_origins
+                    .iter()
+                    .any(|member| member.admits(observed))
+                    .then(|| Admission::Listed(origin.clone()))
+            }
+            Origins::Several => None,
+            Origins::Absent => {
+                let mut sites = headers.get_all(SEC_FETCH_SITE).iter();
+                match (sites.next(), sites.next()) {
+                    (Some(site), None) if site == "same-origin" => {
+                        Some(Admission::SameOrigin)
+                    }
+                    _ => None,
                 }
-                _ => None,
             }
         }
     }
+
+    /// A preflight answer granting `methods` and `allow_headers`, or, where that
+    /// is `None`, the headers asked for. Admission is the read's.
+    fn grant(
+        &self,
+        headers: &HeaderMap,
+        methods: &'static str,
+        allow_headers: Option<&'static str>,
+    ) -> Response {
+        let Some(Admission::Listed(origin)) = self.admission(headers) else {
+            return refuse(StatusCode::FORBIDDEN, UNADMITTED, None);
+        };
+
+        let mut out = HeaderMap::new();
+        out.insert(header::VARY, HeaderValue::from_static(PREFLIGHT_VARY_ON));
+        out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        out.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static(methods),
+        );
+        out.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static(PREFLIGHT_MAX_AGE),
+        );
+        // Unlisted, the headers are granted as asked: no preflight grants
+        // credentials, so there is no list worth keeping.
+        let asked = headers.get(header::ACCESS_CONTROL_REQUEST_HEADERS).cloned();
+        if let Some(granted) = allow_headers.map(HeaderValue::from_static).or(asked) {
+            out.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, granted);
+        }
+
+        (StatusCode::NO_CONTENT, out).into_response()
+    }
 }
 
-/// A preflight answer granting `methods` and `allow_headers`, or, where that
-/// is `None`, the headers asked for. Admission is the read's.
-fn grant(
-    state: &AppState,
-    headers: &HeaderMap,
-    methods: &'static str,
-    allow_headers: Option<&'static str>,
-) -> Response {
-    let Some(Admission::Listed(origin)) = admission(state, headers) else {
-        return refuse(StatusCode::FORBIDDEN, UNADMITTED, None);
-    };
-
-    let mut out = HeaderMap::new();
-    out.insert(header::VARY, HeaderValue::from_static(PREFLIGHT_VARY_ON));
-    out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-    out.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static(methods),
-    );
-    out.insert(
-        header::ACCESS_CONTROL_MAX_AGE,
-        HeaderValue::from_static(PREFLIGHT_MAX_AGE),
-    );
-    // Unlisted, the headers are granted as asked: no preflight grants
-    // credentials, so there is no list worth keeping.
-    let asked = headers.get(header::ACCESS_CONTROL_REQUEST_HEADERS).cloned();
-    if let Some(granted) = allow_headers.map(HeaderValue::from_static).or(asked) {
-        out.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, granted);
-    }
-
-    (StatusCode::NO_CONTENT, out).into_response()
+/// The body of a refusal.
+#[derive(Serialize)]
+struct Refusal<'a> {
+    message: &'a str,
 }
 
 /// A refusal carries no configuration, so a caller cannot read the record out
@@ -218,7 +237,7 @@ fn refuse(status: StatusCode, message: &str, admitted: Option<HeaderValue>) -> R
     if let Some(origin) = admitted {
         out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     }
-    (status, out, Json(json!({ "message": message }))).into_response()
+    (status, out, Json(Refusal { message })).into_response()
 }
 
 /// `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, put on
@@ -245,9 +264,7 @@ async fn health() -> impl IntoResponse {
 /// Readiness probe: `200` while a callback document is held, `503` before the
 /// first. Not one of the contract's routes. A document once held is never
 /// given up, so a Distribution that fails later leaves this at `200`.
-async fn ready(
-    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
-) -> Response {
+async fn ready(State(state): State<Arc<AppState>>) -> Response {
     if state.callback.borrow().is_some() {
         "OK".into_response()
     } else {
@@ -257,9 +274,7 @@ async fn ready(
 
 /// What this deployment counts, in the Prometheus text exposition format.
 /// Scraped from the pod; not part of the ceremony contract.
-async fn metrics(
-    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
-) -> Response {
+async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     (
         [(
             header::CONTENT_TYPE,
@@ -305,10 +320,7 @@ pub const TELEGRAM_JWKS_PATH: &str = "/api/v1/ceremony/telegram/jwks";
 
 /// The route table: the same for every deployment, Telegram's routes only
 /// where `telegram` is given.
-pub fn build_router(
-    state: Arc<AppState>,
-    telegram: Option<Arc<crate::telegram::Telegram>>,
-) -> Router {
+pub fn build_router(state: Arc<AppState>, telegram: Option<Arc<Telegram>>) -> Router {
     let router = Router::new()
         .route(HEALTH_PATH, get(health))
         .route(READY_PATH, get(ready))
@@ -350,6 +362,6 @@ pub fn build_router(
     };
     router
         .fallback(unrouted)
-        .layer(axum::middleware::map_response(standing_headers))
+        .layer(map_response(standing_headers))
         .with_state(state)
 }

@@ -13,9 +13,11 @@ mod deployment {
         },
         origin::Origin,
     };
-    use serde_json::{
-        json,
-        Value,
+    use serde::Serialize;
+
+    use crate::common::{
+        Client,
+        Record,
     };
 
     /// GitHub, with the credential its ceremony sends.
@@ -38,18 +40,34 @@ mod deployment {
     }
 
     /// One github entry whose `client_credential` is `credential`.
-    fn github_with(credential: impl Into<Value>) -> String {
-        json!([{
-            "id": "github",
-            "client_id": "a",
-            "client_credential": credential.into(),
-        }])
-        .to_string()
+    fn github_with(client_credential: impl Serialize) -> String {
+        github("a", client_credential)
+    }
+
+    /// One github entry, whatever its two values are.
+    fn github(client_id: impl Serialize, client_credential: impl Serialize) -> String {
+        #[derive(Serialize)]
+        struct Github<I, C> {
+            id: &'static str,
+            client_id: I,
+            client_credential: C,
+        }
+        let entry = Github {
+            id: "github",
+            client_id,
+            client_credential,
+        };
+        serde_json::to_string(&[entry]).unwrap()
     }
 
     /// One x entry whose `client_id` is `client_id`.
-    fn x_with(client_id: impl Into<Value>) -> String {
-        json!([{ "id": "x", "client_id": client_id.into() }]).to_string()
+    fn x_with(client_id: impl Serialize) -> String {
+        #[derive(Serialize)]
+        struct X<I> {
+            id: &'static str,
+            client_id: I,
+        }
+        serde_json::to_string(&[X { id: "x", client_id }]).unwrap()
     }
 
     /// The record `platforms` publish, as the bytes it is served in.
@@ -64,19 +82,8 @@ mod deployment {
     }
 
     /// The record `platforms` publish.
-    fn record(platforms: &[PlatformProfile]) -> Value {
+    fn record(platforms: &[PlatformProfile]) -> Record {
         serde_json::from_str(&serialized(platforms)).unwrap()
-    }
-
-    fn sorted_keys(value: &Value) -> Vec<&str> {
-        let mut keys: Vec<&str> = value
-            .as_object()
-            .expect("an object")
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        keys
     }
 
     #[test]
@@ -99,18 +106,19 @@ mod deployment {
     fn the_record_carries_each_platforms_client_and_nothing_else() {
         let record = record(&checked(TWO).unwrap());
 
-        assert_eq!(sorted_keys(&record), ["ccdpOrigin", "platforms"]);
-        assert_eq!(record["ccdpOrigin"], "https://lib.id");
-        assert_eq!(sorted_keys(&record["platforms"]), ["github", "x"]);
+        assert_eq!(record.ccdp_origin, "https://lib.id");
+        let entries: Vec<_> = record.platforms.into_iter().collect();
         assert_eq!(
-            record["platforms"]["github"],
-            json!({ "clientId": "Iv1.0", "clientCredential": "c0ffee" })
+            entries,
+            [
+                ("github".to_owned(), Client::of("Iv1.0", Some("c0ffee"))),
+                ("x".to_owned(), Client::of("xc", None)),
+            ]
         );
-        assert_eq!(record["platforms"]["x"], json!({ "clientId": "xc" }));
     }
 
-    /// The platforms are keyed by id in the bytes served, sorted as
-    /// `serde_json::Map` sorts keys, whatever order the file enables them in.
+    /// The platforms are keyed by id in the bytes served, sorted,
+    /// whatever order the file enables them in.
     #[test]
     fn the_record_keys_the_platforms_in_sorted_order() {
         let platforms = checked(
@@ -164,7 +172,7 @@ mod deployment {
                 r#"[{"id":"x","client_id":"a","versions":[1]}]"#.to_owned(),
             ),
             ("no client id", r#"[{"id":"x"}]"#.to_owned()),
-            ("a null client id", x_with(Value::Null)),
+            ("a null client id", x_with(())),
             ("a client id that is not a string", x_with(1)),
             ("an empty client id", x_with("")),
             ("a client id carrying a space", x_with("a b")),
@@ -173,7 +181,7 @@ mod deployment {
                 "a github entry with no credential",
                 r#"[{"id":"github","client_id":"a"}]"#.to_owned(),
             ),
-            ("a null credential", github_with(Value::Null)),
+            ("a null credential", github_with(())),
             ("a credential that is not a string", github_with(1)),
             ("an empty credential", github_with("")),
             ("a credential carrying a space", github_with(around(b' '))),
@@ -197,12 +205,10 @@ mod deployment {
     /// are accepted, and a byte longer is refused, naming the key.
     #[test]
     fn a_client_is_bounded_by_what_prove_identity_carries() {
-        let at_bound = json!([{
-            "id": "github",
-            "client_id": "a".repeat(MAX_CLIENT_ID_BYTES),
-            "client_credential": "c".repeat(MAX_CLIENT_CREDENTIAL_BYTES),
-        }])
-        .to_string();
+        let at_bound = github(
+            "a".repeat(MAX_CLIENT_ID_BYTES),
+            "c".repeat(MAX_CLIENT_CREDENTIAL_BYTES),
+        );
         let accepted = checked(&at_bound).unwrap();
         assert_eq!(accepted[0].client_id.len(), MAX_CLIENT_ID_BYTES);
 
@@ -638,9 +644,11 @@ mod config {
         error::Result,
     };
 
+    use crate::common::ScratchFile;
+
     /// The deployment a file describes.
     fn resolved(toml: &str) -> Result<Settings> {
-        let file = crate::common::ScratchFile::holding(toml);
+        let file = ScratchFile::holding(toml);
         Settings::read(file.path())
     }
 

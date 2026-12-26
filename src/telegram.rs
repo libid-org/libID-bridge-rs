@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use base64::Engine as _;
+use base64::{
+    engine::general_purpose::STANDARD,
+    Engine as _,
+};
 use bytes::Bytes;
 use http_body_util::{
     BodyExt,
@@ -13,15 +16,24 @@ use http_body_util::{
 };
 use hyper::{
     header,
-    header::HeaderValue,
+    header::{
+        HeaderName,
+        HeaderValue,
+    },
     HeaderMap,
     StatusCode,
     Uri,
 };
-use hyper_util::rt::TokioExecutor;
+use hyper_util::{
+    client::legacy,
+    rt::TokioExecutor,
+};
 use tokio::{
     sync::Mutex,
-    time::Instant,
+    time::{
+        timeout,
+        Instant,
+    },
 };
 
 use crate::outbound::{
@@ -46,7 +58,7 @@ const TOKEN_URL: &str = "https://oauth.telegram.org/token";
 /// Telegram's key list.
 const JWKS_URL: &str = "https://oauth.telegram.org/.well-known/jwks.json";
 
-type Client = hyper_util::client::legacy::Client<Connector, Full<Bytes>>;
+type Client = legacy::Client<Connector, Full<Bytes>>;
 
 /// Why a call to Telegram gave nothing to pass on.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -125,8 +137,7 @@ impl TelegramClient {
     /// The client `client_id` authenticating with `secret`; both form-encode
     /// to themselves.
     pub(crate) fn new(client_id: &str, secret: &str) -> TelegramClient {
-        let basic = base64::engine::general_purpose::STANDARD
-            .encode(format!("{client_id}:{secret}"));
+        let basic = STANDARD.encode(format!("{client_id}:{secret}"));
         let mut authorization = HeaderValue::from_str(&format!("Basic {basic}"))
             .expect("base64 is a header value");
         authorization.set_sensitive(true);
@@ -162,8 +173,7 @@ impl Telegram {
     pub fn new(client: TelegramClient) -> Telegram {
         Telegram {
             client,
-            http: hyper_util::client::legacy::Client::builder(TokioExecutor::new())
-                .build(connector()),
+            http: legacy::Client::builder(TokioExecutor::new()).build(connector()),
             keys: Mutex::default(),
         }
     }
@@ -193,14 +203,13 @@ impl Telegram {
             })?;
             Ok(Reply {
                 status: parts.status,
-                headers: copied(
-                    &parts.headers,
-                    &[header::CONTENT_TYPE, header::CONTENT_ENCODING],
-                ),
+                headers: parts
+                    .headers
+                    .only(&[header::CONTENT_TYPE, header::CONTENT_ENCODING]),
                 body: body.to_bytes(),
             })
         };
-        tokio::time::timeout(TIMEOUT, call)
+        timeout(TIMEOUT, call)
             .await
             .map_err(|_| CallError::Timeout)?
     }
@@ -268,7 +277,7 @@ impl Telegram {
                 return Err(e);
             }
         };
-        if is_json(&reply.headers) && !reply.body.is_empty() {
+        if reply.headers.is_json() && !reply.body.is_empty() {
             fetched("ok");
             *keys = Some(Fetched {
                 started,
@@ -296,22 +305,31 @@ impl Telegram {
     }
 }
 
-/// The `names` headers of `upstream`, where present.
-fn copied(upstream: &HeaderMap, names: &[header::HeaderName]) -> HeaderMap {
-    let present = names
-        .iter()
-        .filter_map(|n| Some((n.clone(), upstream.get(n)?.clone())));
-    present.collect()
+/// What is read of the headers of a request or an answer.
+pub(crate) trait Headers {
+    /// The `names` of them, where present.
+    fn only(&self, names: &[HeaderName]) -> Self;
+
+    /// Whether they carry exactly one `Content-Type`, and it is JSON.
+    fn is_json(&self) -> bool;
 }
 
-/// Whether `headers` carry exactly one `Content-Type`, and it is JSON.
-pub(crate) fn is_json(headers: &HeaderMap) -> bool {
-    let mut media = headers.get_all(header::CONTENT_TYPE).iter();
-    match (media.next(), media.next()) {
-        (Some(one), None) => one.to_str().is_ok_and(|m| {
-            let essence = m.split(';').next().unwrap_or_default();
-            essence.trim().eq_ignore_ascii_case("application/json")
-        }),
-        _ => false,
+impl Headers for HeaderMap {
+    fn only(&self, names: &[HeaderName]) -> HeaderMap {
+        let present = names
+            .iter()
+            .filter_map(|n| Some((n.clone(), self.get(n)?.clone())));
+        present.collect()
+    }
+
+    fn is_json(&self) -> bool {
+        let mut media = self.get_all(header::CONTENT_TYPE).iter();
+        match (media.next(), media.next()) {
+            (Some(one), None) => one.to_str().is_ok_and(|m| {
+                let essence = m.split(';').next().unwrap_or_default();
+                essence.trim().eq_ignore_ascii_case("application/json")
+            }),
+            _ => false,
+        }
     }
 }

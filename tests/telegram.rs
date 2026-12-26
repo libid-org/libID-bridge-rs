@@ -3,6 +3,8 @@
 #[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
+use common::ScratchFile;
+
 use std::{
     future::{
         poll_fn,
@@ -20,9 +22,12 @@ use std::{
 
 use axum::{
     body::Body,
+    extract::State,
     http::{
         HeaderMap,
+        Request,
         StatusCode,
+        Uri,
     },
     response::Response,
     Router,
@@ -48,7 +53,11 @@ use serde::{
     Deserialize,
     Serialize,
 };
-use tokio::sync::oneshot;
+use tokio::{
+    net::TcpListener,
+    sync::oneshot,
+    time,
+};
 use tower::ServiceExt;
 
 const APP: &str = "https://app.example";
@@ -88,7 +97,7 @@ impl Fake {
         let url = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
         common::runtime().spawn(async move {
-            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let listener = TcpListener::from_std(listener).unwrap();
             axum::serve(listener, router).await
         });
         Fake {
@@ -118,12 +127,8 @@ impl Fake {
 }
 
 async fn fake(
-    axum::extract::State((seen, reply, held)): axum::extract::State<(
-        Seen,
-        Arc<Mutex<Reply>>,
-        Held,
-    )>,
-    uri: axum::http::Uri,
+    State((seen, reply, held)): State<(Seen, Arc<Mutex<Reply>>, Held)>,
+    uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -154,16 +159,18 @@ fn answering(status: u16, body: impl Into<Bytes>) -> Reply {
     Some((status, JSON, None, body.into()))
 }
 
-/// A deployment enabling Telegram, its secret in `secret`.
-fn settings(secret: &common::ScratchFile) -> Settings {
-    let mut settings = common::config(&[]);
-    settings.platforms = vec![PlatformProfile {
-        id: PlatformId::Telegram,
-        client_id: "8123456789".into(),
-        client_credential: None,
-        client_secret_file: Some(secret.path().into()),
-    }];
-    settings
+impl ScratchFile {
+    /// A deployment enabling Telegram, its secret in this file.
+    fn settings(&self) -> Settings {
+        let mut settings = common::config(&[]);
+        settings.platforms = vec![PlatformProfile {
+            id: PlatformId::Telegram,
+            client_id: "8123456789".into(),
+            client_credential: None,
+            client_secret_file: Some(self.path().into()),
+        }];
+        settings
+    }
 }
 
 /// A swap request's body.
@@ -272,9 +279,9 @@ impl Suite {
     }
 
     fn app(url: &str) -> Router {
-        let secret = common::ScratchFile::holding(&format!("{SECRET}\n"));
+        let secret = ScratchFile::holding(&format!("{SECRET}\n"));
         let bridge =
-            Bridge::start_for_tests_with_telegram_at(&settings(&secret), url).unwrap();
+            Bridge::start_for_tests_with_telegram_at(&secret.settings(), url).unwrap();
         build_router(bridge.state, bridge.telegram)
     }
 
@@ -285,7 +292,7 @@ impl Suite {
         headers: &[(&str, &str)],
         body: impl Into<Body>,
     ) -> Answer {
-        let mut request = axum::http::Request::builder().method(method).uri(uri);
+        let mut request = Request::builder().method(method).uri(uri);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -644,9 +651,9 @@ async fn a_failed_call_is_counted_by_its_kind() {
 #[tokio::test]
 async fn a_call_telegram_does_not_answer_times_out() {
     let suite = Suite::new(None);
-    tokio::time::pause();
+    time::pause();
     let answer = suite.swap(valid()).await;
-    tokio::time::resume();
+    time::resume();
     assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
     assert!(String::from_utf8_lossy(&answer.body).contains("did not answer in time"));
     assert_eq!(suite.count(Route::Token, "timeout").await, 1);
@@ -741,11 +748,11 @@ async fn the_key_list_is_cached_for_an_hour() {
     suite.keys().await;
     suite.fake().serve(answering(200, "{}"));
     // No I/O runs while the clock is paused: these reads are the cache.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(3599)).await;
+    time::pause();
+    time::advance(Duration::from_secs(3599)).await;
     assert_eq!(&suite.keys().await.body[..], br#"{"keys":[]}"#);
-    tokio::time::advance(Duration::from_secs(1)).await;
-    tokio::time::resume();
+    time::advance(Duration::from_secs(1)).await;
+    time::resume();
     assert_eq!(&suite.keys().await.body[..], b"{}");
     assert_eq!(suite.fake().seen().len(), 2);
 }
@@ -777,9 +784,9 @@ async fn past_the_hour_a_failed_refetch_is_a_502() {
     let suite = Suite::new(answering(200, "{}"));
     suite.keys().await;
     suite.fake().serve(answering(500, ""));
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(3600)).await;
-    tokio::time::resume();
+    time::pause();
+    time::advance(Duration::from_secs(3600)).await;
+    time::resume();
     assert_eq!(suite.keys().await.status, StatusCode::BAD_GATEWAY);
 }
 
@@ -815,26 +822,26 @@ async fn a_key_list_fetched_is_counted_ok() {
 /// refused with the other unusable entries below.
 #[test]
 fn startup_accepts_a_client_id_as_long_as_the_audience() {
-    let secret = common::ScratchFile::holding(SECRET);
-    let mut settings = settings(&secret);
+    let secret = ScratchFile::holding(SECRET);
+    let mut settings = secret.settings();
     settings.platforms[0].client_id = "1".repeat(MAX_TELEGRAM_CLIENT_ID_BYTES);
     assert!(Deployment::checked(&settings).is_ok());
 }
 
 #[test]
 fn startup_refuses_an_unusable_telegram_entry_naming_the_key() {
-    let secret = common::ScratchFile::holding(&format!("{SECRET}\r\n"));
-    let empty = common::ScratchFile::holding("\n");
-    let spaced = common::ScratchFile::holding("two words\n");
-    let plus = common::ScratchFile::holding("a+b\n");
-    let long = common::ScratchFile::holding(&"a".repeat(1025));
-    let good = settings(&secret);
+    let secret = ScratchFile::holding(&format!("{SECRET}\r\n"));
+    let empty = ScratchFile::holding("\n");
+    let spaced = ScratchFile::holding("two words\n");
+    let plus = ScratchFile::holding("a+b\n");
+    let long = ScratchFile::holding(&"a".repeat(1025));
+    let good = secret.settings();
     let entry = |f: &dyn Fn(&mut PlatformProfile)| {
         let mut settings = good.clone();
         f(&mut settings.platforms[0]);
         settings
     };
-    let file = |file: &common::ScratchFile| {
+    let file = |file: &ScratchFile| {
         let path = file.path().to_owned();
         entry(&move |p| p.client_secret_file = Some(path.clone()))
     };
@@ -885,8 +892,8 @@ fn startup_refuses_an_unusable_telegram_entry_naming_the_key() {
 
 #[test]
 fn a_file_names_the_secret_file_on_the_telegram_entry() {
-    let secret = common::ScratchFile::holding(&format!("{SECRET}\n"));
-    let file = common::ScratchFile::holding(&format!(
+    let secret = ScratchFile::holding(&format!("{SECRET}\n"));
+    let file = ScratchFile::holding(&format!(
         "allowed_app_origins = [{APP:?}]\nccdp_origin = {:?}\n\
          [[platforms]]\nid = \"telegram\"\nclient_id = \"8123456789\"\n\
          client_secret_file = {:?}\n",
@@ -899,8 +906,8 @@ fn a_file_names_the_secret_file_on_the_telegram_entry() {
 
 #[test]
 fn the_client_shows_no_secret_in_debug() {
-    let secret = common::ScratchFile::holding(&format!("{SECRET}\n"));
-    let deployment = Deployment::checked(&settings(&secret)).unwrap();
+    let secret = ScratchFile::holding(&format!("{SECRET}\n"));
+    let deployment = Deployment::checked(&secret.settings()).unwrap();
     let debug = format!("{:?}", deployment.telegram.unwrap());
     assert!(
         !debug.contains(SECRET) && !debug.contains(&BASIC[6..]),

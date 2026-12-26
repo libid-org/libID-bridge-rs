@@ -25,8 +25,6 @@ use axum::{
 };
 
 use super::{
-    admission,
-    grant,
     refuse,
     UNADMITTED,
     VARY_ON,
@@ -41,7 +39,7 @@ use crate::state::AppState;
 /// one and is refused like any other. The answer grants `GET`, the headers the
 /// request asked for, and no credentials.
 pub async fn preflight(state: State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    grant(&state, &headers, "GET", None)
+    state.grant(&headers, "GET", None)
 }
 
 /// `GET /api/v1/ceremony/config`.
@@ -52,7 +50,7 @@ pub async fn config(
     body: Body,
 ) -> Response {
     // Admission is decided before anything else is looked at.
-    let Some(admission) = admission(&state, &headers) else {
+    let Some(admission) = state.admission(&headers) else {
         return refuse(StatusCode::FORBIDDEN, UNADMITTED, None);
     };
 

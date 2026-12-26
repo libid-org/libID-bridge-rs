@@ -21,7 +21,9 @@ use std::{
 };
 
 use common::{
+    Client,
     Distribution,
+    Record,
     ScratchFile,
 };
 
@@ -191,12 +193,12 @@ fn an_x_only_deployment_starts_and_serves_no_token_route() {
         "",
     );
     assert_eq!(status, 200, "{body}");
-    let record: serde_json::Value = serde_json::from_str(&body).expect("a JSON record");
+    let record: Record = serde_json::from_str(&body).expect("the record");
+    let entries: Vec<_> = record.platforms.into_iter().collect();
     assert_eq!(
-        record["platforms"]["x"],
-        serde_json::json!({ "clientId": "WHRlc3RjbGllbnQ6MTpjaQ" })
+        entries,
+        [("x".to_owned(), Client::of("WHRlc3RjbGllbnQ6MTpjaQ", None))]
     );
-    assert!(record["platforms"].get("github").is_none());
 
     let (status, body) = bridge.request(
         "POST",

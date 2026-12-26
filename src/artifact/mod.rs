@@ -10,8 +10,14 @@
 pub mod policy;
 pub mod upstream;
 
+use std::fmt::{
+    self,
+    Write as _,
+};
+
 use axum::http::HeaderValue;
 use bytes::Bytes;
+use serde::Serialize;
 
 use policy::ArtifactError;
 
@@ -64,8 +70,8 @@ impl CallbackDocument {
         // place of the marker. The encoder emits no `<`, `>` or `&`, so the
         // inserted bytes can neither end the element that holds them nor open
         // one of their own.
-        let record = serde_json::json!([inputs.allowed_origins, inputs.ccdp_origin]);
-        let body = html.replace(policy::MARKER, &json(&record));
+        let record = Island((inputs.allowed_origins, inputs.ccdp_origin));
+        let body = html.replace(policy::MARKER, &record.to_string());
 
         Ok(CallbackDocument {
             body: Bytes::from(body),
@@ -126,27 +132,25 @@ pub fn policy(hashes: &[String]) -> String {
     .join("; ")
 }
 
-/// A JSON island, escaped so it cannot end the script element that carries
-/// it: `<`, `>`, `&`, the line separators and every non-ASCII character leave
-/// as `\uXXXX` escapes, so the inserted data is ASCII.
-pub fn json(value: &serde_json::Value) -> String {
-    use std::fmt::Write as _;
+/// Data shown as a JSON island, escaped so it cannot end the script element
+/// that carries it: `<`, `>`, `&`, the line separators and every non-ASCII
+/// character leave as `\uXXXX` escapes, so the inserted data is ASCII.
+pub struct Island<T>(pub T);
 
-    let rendered = value.to_string();
-    let mut out = String::with_capacity(rendered.len());
-    for c in rendered.chars() {
-        match c {
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c if c.is_ascii() => out.push(c),
-            c => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    let _ = write!(out, "\\u{unit:04x}");
+impl<T: Serialize> fmt::Display for Island<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rendered = serde_json::to_string(&self.0).map_err(|_| fmt::Error)?;
+        for c in rendered.chars() {
+            match c {
+                '<' | '>' | '&' => write!(f, "\\u{:04x}", c as u32)?,
+                c if c.is_ascii() => f.write_char(c)?,
+                c => {
+                    for unit in c.encode_utf16(&mut [0; 2]) {
+                        write!(f, "\\u{unit:04x}")?;
+                    }
                 }
             }
         }
+        Ok(())
     }
-    out
 }

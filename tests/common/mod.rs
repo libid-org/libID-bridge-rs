@@ -3,8 +3,22 @@
 //! integration test that declares the module.
 
 use std::{
-    collections::VecDeque,
+    collections::{
+        BTreeMap,
+        VecDeque,
+    },
+    env,
+    fs,
+    path::{
+        Path,
+        PathBuf,
+    },
+    process,
     sync::{
+        atomic::{
+            AtomicU64,
+            Ordering,
+        },
         Arc,
         LazyLock,
         Mutex,
@@ -13,11 +27,21 @@ use std::{
 };
 
 use axum::{
+    body::Body,
     extract::State,
-    response::IntoResponse,
+    response::{
+        IntoResponse,
+        Response,
+    },
     routing::get,
     Router,
 };
+use base64::{
+    engine::general_purpose::STANDARD,
+    Engine as _,
+};
+use bytes::Bytes;
+use futures_util::stream;
 use hyper::{
     header,
     HeaderMap,
@@ -29,6 +53,19 @@ use libid_bridge_rs::{
     config,
     state::AppState,
     Bridge,
+};
+use serde::Deserialize;
+use sha2::{
+    Digest as _,
+    Sha256,
+};
+use tokio::{
+    net::TcpListener,
+    runtime::{
+        Builder,
+        Runtime,
+    },
+    sync::oneshot,
 };
 
 /// The artifact a live Distribution serves.
@@ -52,9 +89,9 @@ pub(crate) const ARTIFACT: &str = include_str!(concat!(
 /// The runtime shared fixtures are served on. `#[tokio::test]` drops each
 /// test's runtime, and every task on it, when the test returns; this one is
 /// never dropped.
-pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-        tokio::runtime::Builder::new_multi_thread()
+pub(crate) fn runtime() -> &'static Runtime {
+    static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+        Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("a runtime for the shared fixtures")
@@ -66,17 +103,11 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 /// computes over the code it ships, and what the bridge carries into the
 /// policy it composes.
 pub(crate) fn artifact_hashes() -> Vec<String> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-
     const OPEN: &str = "<script type=\"module\">";
     let start = ARTIFACT.find(OPEN).expect("the fixture carries one module") + OPEN.len();
     let end = start + ARTIFACT[start..].find("</script>").expect("it closes");
-    let digest = sha2::Sha256::digest(&ARTIFACT.as_bytes()[start..end]);
-    vec![format!(
-        "'sha256-{}'",
-        base64::engine::general_purpose::STANDARD.encode(digest)
-    )]
+    let digest = Sha256::digest(&ARTIFACT.as_bytes()[start..end]);
+    vec![format!("'sha256-{}'", STANDARD.encode(digest))]
 }
 
 /// The `Content-Security-Policy` a Distribution serves the fixture artifact
@@ -160,9 +191,9 @@ impl Distribution {
         let router = Router::new()
             .route(ARTIFACT_PATH, get(answer))
             .with_state(answers.clone());
-        let (bound, address) = tokio::sync::oneshot::channel();
+        let (bound, address) = oneshot::channel();
         runtime().spawn(async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let _ = bound.send(listener.local_addr().unwrap());
             let _ = axum::serve(listener, router).await;
         });
@@ -201,10 +232,7 @@ impl Distribution {
     }
 }
 
-async fn answer(
-    State(answers): State<Answers>,
-    headers: HeaderMap,
-) -> axum::response::Response {
+async fn answer(State(answers): State<Answers>, headers: HeaderMap) -> Response {
     answers.seen.lock().unwrap().push(headers.clone());
     let reply = match answers.queued.lock().unwrap().pop_front() {
         Some(queued) => queued,
@@ -225,7 +253,7 @@ async fn answer(
         }
         return unchanged;
     }
-    let mut response = axum::response::Response::builder()
+    let mut response = Response::builder()
         .status(reply.status)
         .header(header::CONTENT_TYPE, reply.media);
     if let Some(etag) = reply.etag {
@@ -238,11 +266,9 @@ async fn answer(
         response = response.header(header::CONTENT_SECURITY_POLICY, policy);
     }
     let body = if reply.chunked {
-        axum::body::Body::from_stream(futures_util::stream::iter([Ok::<_, String>(
-            bytes::Bytes::from(reply.body),
-        )]))
+        Body::from_stream(stream::iter([Ok::<_, String>(Bytes::from(reply.body))]))
     } else {
-        axum::body::Body::from(reply.body)
+        Body::from(reply.body)
     };
     response.body(body).unwrap().into_response()
 }
@@ -264,30 +290,30 @@ impl Distribution {
 }
 
 /// A file for the duration of a test, removed when the test lets go of it.
-pub(crate) struct ScratchFile(std::path::PathBuf);
+pub(crate) struct ScratchFile(PathBuf);
 
 impl ScratchFile {
     /// `contents`, in a file of this process's own.
     pub(crate) fn holding(contents: &str) -> ScratchFile {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = env::temp_dir().join(format!(
             "libid-{}-{}.toml",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::write(&path, contents).expect("a scratch configuration file");
+        fs::write(&path, contents).expect("a scratch configuration file");
         ScratchFile(path)
     }
 
     /// Where it is.
-    pub(crate) fn path(&self) -> &std::path::Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
 
 impl Drop for ScratchFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -344,7 +370,7 @@ pub(crate) fn config(args: &[&str]) -> config::Settings {
 
 /// An origin nothing answers on: a Distribution this deployment cannot reach.
 pub(crate) async fn unreachable_origin() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     origin
@@ -356,21 +382,51 @@ pub(crate) fn bridge(args: &[&str]) -> Bridge {
     Bridge::start(&config(args)).expect("a deployment the fixtures can serve")
 }
 
-/// One retrieval, as the refresher performs it: `Ok(true)` published a
-/// document, and an error left whatever is published in place.
-pub(crate) async fn retrieve_once(bridge: &Bridge) -> Result<bool, String> {
-    bridge
-        .refresher
-        .revalidate()
-        .await
-        .map_err(|e| e.to_string())
+/// A deployment whose refresher a test drives by hand.
+pub(crate) trait Retrieves {
+    /// One retrieval, as the refresher performs it: `Ok(true)` published a
+    /// document, and an error left whatever is published in place.
+    async fn retrieve_once(&self) -> Result<bool, String>;
+}
+
+impl Retrieves for Bridge {
+    async fn retrieve_once(&self) -> Result<bool, String> {
+        self.refresher.revalidate().await.map_err(|e| e.to_string())
+    }
+}
+
+/// The public configuration as a caller reads it. A field it does not name is
+/// refused, so nothing else travels.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Record {
+    pub(crate) ccdp_origin: String,
+    pub(crate) platforms: BTreeMap<String, Client>,
+}
+
+/// One platform's entry in it.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Client {
+    pub(crate) client_id: String,
+    pub(crate) client_credential: Option<String>,
+}
+
+impl Client {
+    pub(crate) fn of(client_id: &str, client_credential: Option<&str>) -> Client {
+        Client {
+            client_id: client_id.to_owned(),
+            client_credential: client_credential.map(str::to_owned),
+        }
+    }
 }
 
 /// The state of a deployment started from [`config`], with the artifact its
 /// Distribution answered with already published.
 pub(crate) async fn state(args: &[&str]) -> Arc<AppState> {
     let bridge = bridge(args);
-    retrieve_once(&bridge)
+    bridge
+        .retrieve_once()
         .await
         .expect("the fixture Distribution answers the artifact");
     bridge.state

@@ -44,7 +44,7 @@ use libid_bridge_rs::{
 /// Refreshing it needs nothing else: [`artifact_hashes`] hashes the module
 /// the file carries, so the fixture Distribution serves the policy that file
 /// deserves, the way a Distribution's build does.
-pub const ARTIFACT: &str = include_str!(concat!(
+pub(crate) const ARTIFACT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/callback.html"
 ));
@@ -52,7 +52,7 @@ pub const ARTIFACT: &str = include_str!(concat!(
 /// The runtime shared fixtures are served on. `#[tokio::test]` drops each
 /// test's runtime, and every task on it, when the test returns; this one is
 /// never dropped.
-pub fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -65,7 +65,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 /// The script hashes the fixture artifact is served with: what a Distribution
 /// computes over the code it ships, and what the bridge carries into the
 /// policy it composes.
-pub fn artifact_hashes() -> Vec<String> {
+pub(crate) fn artifact_hashes() -> Vec<String> {
     use base64::Engine as _;
     use sha2::Digest as _;
 
@@ -81,7 +81,7 @@ pub fn artifact_hashes() -> Vec<String> {
 
 /// The `Content-Security-Policy` a Distribution serves the fixture artifact
 /// under: hash-only, as the artifact contract requires.
-pub fn artifact_policy() -> String {
+pub(crate) fn artifact_policy() -> String {
     format!(
         "default-src 'none'; script-src {}; style-src 'unsafe-inline'",
         artifact_hashes().join(" ")
@@ -90,7 +90,7 @@ pub fn artifact_policy() -> String {
 
 /// What the fixture Distribution answers with next.
 #[derive(Clone)]
-pub struct Reply {
+pub(crate) struct Reply {
     /// The status line.
     pub status: StatusCode,
     /// The `Content-Type`.
@@ -111,7 +111,7 @@ pub struct Reply {
 
 impl Reply {
     /// The artifact, as a healthy Distribution serves it.
-    pub fn artifact() -> Reply {
+    pub(crate) fn artifact() -> Reply {
         Reply {
             status: StatusCode::OK,
             media: "text/html; charset=utf-8",
@@ -124,7 +124,7 @@ impl Reply {
     }
 
     /// The same artifact under a new validator.
-    pub fn replacement() -> Reply {
+    pub(crate) fn replacement() -> Reply {
         Reply {
             etag: Some("W/\"the-replacement\""),
             ..Reply::artifact()
@@ -144,14 +144,14 @@ struct Answers {
 }
 
 /// A Distribution, on loopback and in plaintext, served on [`runtime`].
-pub struct Distribution {
+pub(crate) struct Distribution {
     origin: String,
     answers: Answers,
 }
 
 impl Distribution {
     /// A Distribution answering with `reply`.
-    pub async fn serving(reply: Reply) -> Distribution {
+    pub(crate) async fn serving(reply: Reply) -> Distribution {
         let answers = Answers {
             seen: Arc::default(),
             standing: Arc::new(Mutex::new(reply)),
@@ -171,32 +171,32 @@ impl Distribution {
     }
 
     /// A Distribution serving the artifact.
-    pub async fn healthy() -> Distribution {
+    pub(crate) async fn healthy() -> Distribution {
         Distribution::serving(Reply::artifact()).await
     }
 
     /// Where it is, as a deployment's `--ccdp-origin`.
-    pub fn origin(&self) -> &str {
+    pub(crate) fn origin(&self) -> &str {
         &self.origin
     }
 
     /// Answer every request from now on with this.
-    pub fn now_serves(&self, reply: Reply) {
+    pub(crate) fn now_serves(&self, reply: Reply) {
         *self.answers.standing.lock().unwrap() = reply;
     }
 
     /// Answer the next request with this, once.
-    pub fn answers_next(&self, reply: Reply) {
+    pub(crate) fn answers_next(&self, reply: Reply) {
         self.answers.queued.lock().unwrap().push_back(reply);
     }
 
     /// How many queued answers are still waiting to be given.
-    pub fn still_queued(&self) -> usize {
+    pub(crate) fn still_queued(&self) -> usize {
         self.answers.queued.lock().unwrap().len()
     }
 
     /// Every request seen so far, in order.
-    pub fn requests(&self) -> Vec<HeaderMap> {
+    pub(crate) fn requests(&self) -> Vec<HeaderMap> {
         self.answers.seen.lock().unwrap().clone()
     }
 }
@@ -250,7 +250,7 @@ async fn answer(
 impl Distribution {
     /// One healthy Distribution, started once and shared by every test that
     /// builds a deployment.
-    pub fn shared() -> &'static Distribution {
+    pub(crate) fn shared() -> &'static Distribution {
         static SHARED: OnceLock<Distribution> = OnceLock::new();
         SHARED.get_or_init(|| {
             std::thread::scope(|scope| {
@@ -264,11 +264,11 @@ impl Distribution {
 }
 
 /// A file for the duration of a test, removed when the test lets go of it.
-pub struct ScratchFile(std::path::PathBuf);
+pub(crate) struct ScratchFile(std::path::PathBuf);
 
 impl ScratchFile {
     /// `contents`, in a file of this process's own.
-    pub fn holding(contents: &str) -> ScratchFile {
+    pub(crate) fn holding(contents: &str) -> ScratchFile {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "libid-{}-{}.toml",
@@ -280,7 +280,7 @@ impl ScratchFile {
     }
 
     /// Where it is.
-    pub fn path(&self) -> &std::path::Path {
+    pub(crate) fn path(&self) -> &std::path::Path {
         &self.0
     }
 }
@@ -292,11 +292,11 @@ impl Drop for ScratchFile {
 }
 
 /// The client id every fixture deployment enables GitHub with.
-pub const CLIENT_ID: &str = "Iv1.0123456789abcdef";
+pub(crate) const CLIENT_ID: &str = "Iv1.0123456789abcdef";
 
 /// The public client credential every fixture deployment publishes
 /// for GitHub.
-pub const CLIENT_CREDENTIAL: &str = "d3b07384d113edec49eaa6238ad5ff00c1f2e3a4";
+pub(crate) const CLIENT_CREDENTIAL: &str = "d3b07384d113edec49eaa6238ad5ff00c1f2e3a4";
 
 /// The deployment a test starts from, with `args` replacing any default it
 /// names.
@@ -307,7 +307,7 @@ pub const CLIENT_CREDENTIAL: &str = "d3b07384d113edec49eaa6238ad5ff00c1f2e3a4";
 /// list because a test reads more easily that way, and the last carries the
 /// JSON records a `[[platforms]]` table parses into. The CCDP origin is the
 /// shared Distribution's unless `args` names another.
-pub fn config(args: &[&str]) -> config::Settings {
+pub(crate) fn config(args: &[&str]) -> config::Settings {
     let mut origins = "https://app.example".to_owned();
     let mut ccdp_origin = Distribution::shared().origin().to_owned();
     let mut platforms = format!(
@@ -343,7 +343,7 @@ pub fn config(args: &[&str]) -> config::Settings {
 }
 
 /// An origin nothing answers on: a Distribution this deployment cannot reach.
-pub async fn unreachable_origin() -> String {
+pub(crate) async fn unreachable_origin() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
@@ -352,13 +352,13 @@ pub async fn unreachable_origin() -> String {
 
 /// A deployment started from [`config`], the way the binary starts one, with
 /// nothing retrieved yet.
-pub fn bridge(args: &[&str]) -> Bridge {
+pub(crate) fn bridge(args: &[&str]) -> Bridge {
     Bridge::start(&config(args)).expect("a deployment the fixtures can serve")
 }
 
 /// One retrieval, as the refresher performs it: `Ok(true)` published a
 /// document, and an error left whatever is published in place.
-pub async fn retrieve_once(bridge: &Bridge) -> Result<bool, String> {
+pub(crate) async fn retrieve_once(bridge: &Bridge) -> Result<bool, String> {
     bridge
         .refresher
         .revalidate()
@@ -368,7 +368,7 @@ pub async fn retrieve_once(bridge: &Bridge) -> Result<bool, String> {
 
 /// The state of a deployment started from [`config`], with the artifact its
 /// Distribution answered with already published.
-pub async fn state(args: &[&str]) -> Arc<AppState> {
+pub(crate) async fn state(args: &[&str]) -> Arc<AppState> {
     let bridge = bridge(args);
     retrieve_once(&bridge)
         .await

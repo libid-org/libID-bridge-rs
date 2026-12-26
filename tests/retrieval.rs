@@ -1,7 +1,6 @@
 //! Retrieving the callback artifact, and the refresher that keeps it current.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 mod upstream {

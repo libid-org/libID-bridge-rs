@@ -1,8 +1,7 @@
 //! What a deployment must be: its origins, its platforms and their clients, the
 //! record composed from them, and where its settings come from.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 mod deployment {

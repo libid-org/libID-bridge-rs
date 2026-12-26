@@ -1,7 +1,6 @@
 //! Composing the callback document, and reading the policy an artifact arrived under.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 mod artifact {

@@ -2,8 +2,7 @@
 //! callback document's invariance and policy, and the absence of any other
 //! route.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 use std::sync::Arc;
@@ -40,7 +39,7 @@ async fn deployment(overrides: &[&str]) -> Arc<AppState> {
         "https://app.example,https://wallet.example",
     ];
     args.extend_from_slice(overrides);
-    crate::common::state(&args).await
+    common::state(&args).await
 }
 
 /// The default deployment: GitHub enabled.
@@ -71,8 +70,8 @@ async fn health_answers_ok_and_carries_nosniff_like_every_other_route() {
 /// then on, through a retrieval that fails later.
 #[tokio::test]
 async fn ready_answers_ok_once_a_document_is_held() {
-    let distribution = crate::common::Distribution::healthy().await;
-    let bridge = crate::common::bridge(&["--ccdp-origin", distribution.origin()]);
+    let distribution = common::Distribution::healthy().await;
+    let bridge = common::bridge(&["--ccdp-origin", distribution.origin()]);
     let ready = || async {
         app(bridge.state.clone())
             .oneshot(
@@ -87,14 +86,14 @@ async fn ready_answers_ok_once_a_document_is_held() {
 
     assert_eq!(ready().await, StatusCode::SERVICE_UNAVAILABLE);
 
-    crate::common::retrieve_once(&bridge).await.unwrap();
+    common::retrieve_once(&bridge).await.unwrap();
     assert_eq!(ready().await, StatusCode::OK);
 
-    distribution.now_serves(crate::common::Reply {
+    distribution.now_serves(common::Reply {
         status: StatusCode::INTERNAL_SERVER_ERROR,
-        ..crate::common::Reply::artifact()
+        ..common::Reply::artifact()
     });
-    crate::common::retrieve_once(&bridge)
+    common::retrieve_once(&bridge)
         .await
         .expect_err("a 500 produces no document");
     assert_eq!(ready().await, StatusCode::OK);
@@ -388,8 +387,8 @@ async fn config_carries_the_public_credential_and_no_allowlist() {
     let mut keys: Vec<_> = github.keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["clientCredential", "clientId"]);
-    assert_eq!(github["clientId"], crate::common::CLIENT_ID);
-    assert_eq!(github["clientCredential"], crate::common::CLIENT_CREDENTIAL);
+    assert_eq!(github["clientId"], common::CLIENT_ID);
+    assert_eq!(github["clientCredential"], common::CLIENT_CREDENTIAL);
 
     let raw = body.to_string();
     assert!(!raw.contains(APP_ORIGIN));
@@ -416,8 +415,8 @@ async fn config_publishes_an_x_entry_of_exactly_its_client_id() {
         "--platforms",
         &format!(
             r#"[{{"id":"github","client_id":"{}","client_credential":"{}"}},{{"id":"x","client_id":"WHRlc3RjbGllbnQ6MTpjaQ"}}]"#,
-            crate::common::CLIENT_ID,
-            crate::common::CLIENT_CREDENTIAL
+            common::CLIENT_ID,
+            common::CLIENT_CREDENTIAL
         ),
     ])
     .await;
@@ -427,17 +426,14 @@ async fn config_publishes_an_x_entry_of_exactly_its_client_id() {
         body["platforms"]["x"],
         serde_json::json!({ "clientId": "WHRlc3RjbGllbnQ6MTpjaQ" })
     );
-    assert_eq!(
-        body["platforms"]["github"]["clientId"],
-        crate::common::CLIENT_ID
-    );
+    assert_eq!(body["platforms"]["github"]["clientId"], common::CLIENT_ID);
 }
 
 /// The record is composed at startup and waits on nothing: an admitted
 /// caller reads it before the refresher has run once.
 #[tokio::test]
 async fn config_answers_an_admitted_caller_before_any_retrieval() {
-    let state = crate::common::bridge(&[]).state;
+    let state = common::bridge(&[]).state;
     let resp = config_with(state, &[("origin", APP_ORIGIN)], "").await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(body_of(resp).await["ccdpOrigin"], ccdp_origin());
@@ -844,7 +840,7 @@ async fn the_callback_document_carries_the_exact_response_policy() {
     let html = std::str::from_utf8(&body).unwrap();
     assert!(html.contains("<main id=\"libid-root\"></main>"));
     assert!(
-        !html.contains(crate::common::CLIENT_CREDENTIAL),
+        !html.contains(common::CLIENT_CREDENTIAL),
         "the document carries no platform configuration"
     );
 
@@ -927,11 +923,11 @@ async fn the_bridge_serves_no_ccdp_document_and_no_alias() {
 /// why.
 #[tokio::test]
 async fn a_deployment_without_its_distribution_serves_everything_else() {
-    let unreachable = crate::common::unreachable_origin().await;
-    let bridge = crate::common::bridge(&["--ccdp-origin", &unreachable]);
+    let unreachable = common::unreachable_origin().await;
+    let bridge = common::bridge(&["--ccdp-origin", &unreachable]);
     // The retrieval the refresher would perform, once, which records why it
     // produced nothing.
-    crate::common::retrieve_once(&bridge)
+    common::retrieve_once(&bridge)
         .await
         .expect_err("an unreachable Distribution answers nothing");
     let state = bridge.state;
@@ -953,7 +949,7 @@ async fn a_deployment_without_its_distribution_serves_everything_else() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         body_of(resp).await["platforms"]["github"]["clientId"],
-        crate::common::CLIENT_ID
+        common::CLIENT_ID
     );
 
     let resp = app(state.clone())
@@ -986,18 +982,18 @@ async fn a_deployment_without_its_distribution_serves_everything_else() {
 /// that fails after that leaves the document already served in place.
 #[tokio::test]
 async fn a_document_survives_a_distribution_that_stops_answering() {
-    let distribution = Distribution::serving(crate::common::Reply::artifact()).await;
-    let bridge = crate::common::bridge(&["--ccdp-origin", distribution.origin()]);
+    let distribution = Distribution::serving(common::Reply::artifact()).await;
+    let bridge = common::bridge(&["--ccdp-origin", distribution.origin()]);
 
-    assert!(crate::common::retrieve_once(&bridge).await.unwrap());
+    assert!(common::retrieve_once(&bridge).await.unwrap());
     let served = callback_body(bridge.state.clone()).await;
     assert!(served.contains("<script"), "the document is served");
 
-    distribution.now_serves(crate::common::Reply {
+    distribution.now_serves(common::Reply {
         status: StatusCode::BAD_GATEWAY,
-        ..crate::common::Reply::artifact()
+        ..common::Reply::artifact()
     });
-    crate::common::retrieve_once(&bridge)
+    common::retrieve_once(&bridge)
         .await
         .expect_err("a 502 produces no document");
     assert_eq!(
@@ -1068,15 +1064,13 @@ async fn a_distribution_policy_this_bridge_would_not_serve_under_is_refused() {
         "default-src 'none'; script-src 'nonce-abc'",
         "default-src 'none'",
     ] {
-        let distribution = Distribution::serving(crate::common::Reply {
+        let distribution = Distribution::serving(common::Reply {
             policy: Some(policy.to_owned()),
-            ..crate::common::Reply::artifact()
+            ..common::Reply::artifact()
         })
         .await;
-        let bridge = crate::common::bridge(&["--ccdp-origin", distribution.origin()]);
-        crate::common::retrieve_once(&bridge)
-            .await
-            .expect_err(policy);
+        let bridge = common::bridge(&["--ccdp-origin", distribution.origin()]);
+        common::retrieve_once(&bridge).await.expect_err(policy);
 
         let resp = app(bridge.state)
             .oneshot(

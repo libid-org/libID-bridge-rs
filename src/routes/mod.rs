@@ -63,15 +63,15 @@ pub enum Origins<'a> {
     /// No `Origin`.
     Absent,
     /// Exactly one.
-    One(&'a axum::http::HeaderValue),
+    One(&'a HeaderValue),
     /// More than one; refused.
     Several,
 }
 
 impl<'a> Origins<'a> {
     /// The `Origin` headers of `headers`.
-    pub fn of(headers: &'a axum::http::HeaderMap) -> Self {
-        let mut seen = headers.get_all(axum::http::header::ORIGIN).iter();
+    pub fn of(headers: &'a HeaderMap) -> Self {
+        let mut seen = headers.get_all(header::ORIGIN).iter();
         match (seen.next(), seen.next()) {
             (Some(one), None) => Origins::One(one),
             (Some(_), Some(_)) => Origins::Several,
@@ -238,7 +238,7 @@ async fn standing_headers(mut response: Response) -> Response {
 /// image's `HEALTHCHECK` targets it. It reads nothing from the request, and
 /// answers whether or not a callback document is available, because the
 /// Distribution's availability is not this deployment's.
-async fn health() -> impl axum::response::IntoResponse {
+async fn health() -> impl IntoResponse {
     "OK"
 }
 

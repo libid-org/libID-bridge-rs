@@ -1,8 +1,7 @@
 //! The binary: it starts on a configuration file, answers, and stops on
 //! SIGINT or SIGTERM; a configuration it cannot serve stops it before it binds.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 use std::{
@@ -151,8 +150,8 @@ fn the_binary_serves_until_interrupted() {
     let config = config_file(&format!(
         "[[platforms]]\nid = \"github\"\nclient_id = \"{}\"\n\
          client_credential = \"{}\"\n",
-        crate::common::CLIENT_ID,
-        crate::common::CLIENT_CREDENTIAL
+        common::CLIENT_ID,
+        common::CLIENT_CREDENTIAL
     ));
     let bridge = Started::on(config.path());
 

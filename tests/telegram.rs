@@ -1,7 +1,6 @@
 //! Telegram's code swap and key list, against a fake Telegram on loopback.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 use std::{

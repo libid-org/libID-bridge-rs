@@ -1,7 +1,6 @@
 //! Starting a deployment and serving it.
 
-// Each suite uses its part of the module.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "each suite uses its part of the module")]
 mod common;
 
 mod root {

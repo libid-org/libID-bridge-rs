@@ -205,17 +205,6 @@ impl Upstream {
         self.uri.to_string()
     }
 
-    /// One log line naming a document of this Distribution: its URL,
-    /// validator and policy.
-    fn announce(&self, published: &Published, event: &str) {
-        tracing::info!(
-            url = self.url(),
-            etag = published.etag.as_deref().unwrap_or("<none>"),
-            policy = published.document.csp.to_str().unwrap_or("<unreadable>"),
-            "{event}"
-        );
-    }
-
     /// Retrieve the artifact and compose what would be served from it.
     /// `Ok(None)`: what is `served` is current. Every tick of the refresh loop
     /// takes this path, the first included.
@@ -404,12 +393,7 @@ impl Refresher {
             match self.revalidate().await {
                 Ok(replaced) => {
                     if replaced {
-                        if let Some(published) = self.callback.borrow().as_deref() {
-                            self.upstream.announce(
-                                published,
-                                "the callback artifact was published",
-                            )
-                        }
+                        self.announce_served();
                     } else {
                         tracing::debug!(url, "the callback artifact is unchanged");
                     }
@@ -428,6 +412,18 @@ impl Refresher {
                     backoff = (backoff * 2).min(schedule.interval);
                 }
             }
+        }
+    }
+
+    /// Log the document now served as published.
+    fn announce_served(&self) {
+        if let Some(published) = self.callback.borrow().as_deref() {
+            tracing::info!(
+                url = self.upstream.url(),
+                etag = published.etag.as_deref().unwrap_or("<none>"),
+                policy = published.document.csp.to_str().unwrap_or("<unreadable>"),
+                "the callback artifact was published"
+            );
         }
     }
 

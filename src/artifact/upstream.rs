@@ -404,12 +404,7 @@ impl Refresher {
             match self.revalidate().await {
                 Ok(replaced) => {
                     if replaced {
-                        if let Some(published) = self.callback.borrow().as_deref() {
-                            self.upstream.announce(
-                                published,
-                                "the callback artifact was published",
-                            )
-                        }
+                        self.announce_served();
                     } else {
                         tracing::debug!(url, "the callback artifact is unchanged");
                     }
@@ -428,6 +423,14 @@ impl Refresher {
                     backoff = (backoff * 2).min(schedule.interval);
                 }
             }
+        }
+    }
+
+    /// Log the document now served as published.
+    fn announce_served(&self) {
+        if let Some(published) = self.callback.borrow().as_deref() {
+            self.upstream
+                .announce(published, "the callback artifact was published");
         }
     }
 
